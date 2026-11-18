@@ -1,0 +1,28 @@
+{
+  "name": "graphql-query-stats",
+  "version": "1.0.0",
+  "description": "Static metrics for GraphQL documents: depth, breadth, aliases, directives, introspection and parse cost, with histograms across a folder.",
+  "main": "dist/analyze.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "build": "tsc",
+    "stats": "tsx src/cli.ts",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "graphql": "^16.15.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "type": "module",
+  "bin": {
+    "graphql-query-stats": "dist/cli.js"
+  }
+}
