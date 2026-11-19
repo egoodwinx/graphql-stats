@@ -3,11 +3,11 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { GraphQLSchema } from "graphql";
-import { analyzeDocument, type DocumentStats, type OperationStats } from "./analyze.js";
-import { summarize } from "./aggregate.js";
-import type { LexicalStats } from "./lexical.js";
-import { findNearestSchema, loadDocuments, loadSchema } from "./load.js";
-import { renderReport } from "./report.js";
+import { analyzeDocument, type DocumentStats, type OperationStats } from "./analyze.ts";
+import { summarize } from "./aggregate.ts";
+import type { LexicalStats } from "./lexical.ts";
+import { findNearestSchema, loadDocuments, loadSchema } from "./load.ts";
+import { renderReport } from "./report.ts";
 
 const HELP = `graphql-query-stats — static metrics for GraphQL documents
 

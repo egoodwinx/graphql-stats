@@ -8,17 +8,21 @@
   },
   "scripts": {
     "build": "tsc",
-    "stats": "tsx src/cli.ts",
-    "test": "tsx --test test/*.test.ts",
+    "stats": "node src/cli.ts",
+    "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "license": "MIT",
+  "engines": {
+    "node": ">=22.18.0"
+  },
   "dependencies": {
     "graphql": "^16.15.0"
   },
   "devDependencies": {
+    "@tsconfig/node-ts": "^23.6.5",
+    "@tsconfig/node24": "^24.0.6",
     "@types/node": "^26.6.6",
-    "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   },
   "type": "module",

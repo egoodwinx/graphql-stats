@@ -1,4 +1,4 @@
-import type { MetricSummary, Summary } from "./aggregate.js";
+import type { MetricSummary, Summary } from "./aggregate.ts";
 
 const esc = (s: string | number) =>
   String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);

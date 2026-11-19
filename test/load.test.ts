@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { introspectionFromSchema } from "graphql";
-import { loadDocuments, loadSchema, findNearestSchema } from "../src/load.js";
+import { loadDocuments, loadSchema, findNearestSchema } from "../src/load.ts";
 
 function withTmpDir(fn: (dir: string) => void) {
   const dir = mkdtempSync(join(tmpdir(), "gqs-test-"));

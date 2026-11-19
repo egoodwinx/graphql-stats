@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lexicalStats } from "../src/lexical.js";
+import { lexicalStats } from "../src/lexical.ts";
 
 test("counts tokens, bytes and lines for a simple document", () => {
   const s = lexicalStats('query {\n  a\n  b\n}\n');

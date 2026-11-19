@@ -23,7 +23,7 @@ import {
   type OperationDefinitionNode,
   type SelectionSetNode,
 } from "graphql";
-import { lexicalStats, type LexicalStats } from "./lexical.js";
+import { lexicalStats, type LexicalStats } from "./lexical.ts";
 
 /** Stats for one operation, measured with every fragment spread expanded in place
  *  (i.e. what the server actually executes). `null` = needs a schema that wasn't given. */

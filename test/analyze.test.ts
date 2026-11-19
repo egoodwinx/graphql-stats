@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildSchema } from "graphql";
-import { analyzeDocument } from "../src/analyze.js";
+import { analyzeDocument } from "../src/analyze.ts";
 
 const schema = buildSchema(`
   type Query { user(id: ID!): User }

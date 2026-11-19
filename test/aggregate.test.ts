@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { histogram, summarize } from "../src/aggregate.js";
-import type { DocumentStats } from "../src/analyze.js";
+import { histogram, summarize } from "../src/aggregate.ts";
+import type { DocumentStats } from "../src/analyze.ts";
 
-function doc(ops: Partial<import("../src/analyze.js").OperationStats>[]): DocumentStats {
+function doc(ops: Partial<import("../src/analyze.ts").OperationStats>[]): DocumentStats {
   return {
     lexical: { bytes: 10, lines: 1, tokens: 5, ignoredTokens: 1, ignoredBytes: 1, comments: 0, commentBytes: 0, commas: 0 },
     parseError: null,

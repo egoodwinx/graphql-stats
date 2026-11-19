@@ -1,5 +1,5 @@
-import type { DocumentStats, OperationStats } from "./analyze.js";
-import type { LexicalStats } from "./lexical.js";
+import type { DocumentStats, OperationStats } from "./analyze.ts";
+import type { LexicalStats } from "./lexical.ts";
 
 export interface MetricDef {
   key: string;
