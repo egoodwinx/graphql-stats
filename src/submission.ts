@@ -1,0 +1,103 @@
+import { createHmac, randomBytes } from "node:crypto";
+import { schemaStats } from "./schemaStats.ts";
+import { analyzeDocument } from "./analyze.ts";
+import type { loadSchemaSnapshot } from "./load.ts";
+
+type Snapshot = ReturnType<typeof loadSchemaSnapshot>;
+
+export class Submission {
+  private readonly key: string | Buffer;
+  private readonly snapshots = new WeakMap<Snapshot, string>();
+  private readonly seenDocuments = new Set<string>();
+  private readonly seenSchemas = new Set<string>();
+  readonly schemas: ({ schemaId: string } & ReturnType<typeof schemaStats>)[] = [];
+  readonly documents: ReturnType<typeof documentRow>[] = [];
+  readonly operations: ReturnType<typeof operationRow>[] = [];
+
+  constructor(key = process.env.GRAPHQL_STATS_KEY) {
+    this.key = key || randomBytes(64);
+  }
+
+  private id(...parts: string[]) {
+    const mac = createHmac("sha512", this.key);
+    for (const part of parts) {
+      const length = Buffer.alloc(8);
+      length.writeBigUInt64BE(BigInt(Buffer.byteLength(part)));
+      mac.update(length).update(part);
+    }
+    return mac.digest("hex");
+  }
+
+  add(body: string, snapshot?: Snapshot) {
+    let schemaId = snapshot && this.snapshots.get(snapshot);
+    if (snapshot && !schemaId) {
+      schemaId = this.id("schema-v1", snapshot.source);
+      this.snapshots.set(snapshot, schemaId);
+      if (!this.seenSchemas.has(schemaId)) {
+        this.seenSchemas.add(schemaId);
+        this.schemas.push({ schemaId, ...schemaStats(snapshot.schema) });
+      }
+    }
+    const documentId = this.id("document-v2", schemaId ?? "", body);
+    if (this.seenDocuments.has(documentId)) return;
+    this.seenDocuments.add(documentId);
+    const stats = analyzeDocument(body, { schema: snapshot?.schema });
+    this.documents.push(documentRow(stats, documentId, schemaId ?? null));
+    stats.ops.forEach((op, index) => {
+      const operationId = this.id("operation-v2", documentId, String(index));
+      this.operations.push(operationRow(op, documentId, operationId));
+    });
+    return stats;
+  }
+}
+
+function documentRow(d: ReturnType<typeof analyzeDocument>, documentId: string, schemaId: string | null) {
+  const l = d.lexical;
+  const parsed = d.parseError === null;
+  const total = l && l.tokens + l.ignoredTokens;
+  return {
+    _documentId: documentId,
+    schemaId,
+    validationStatus: !parsed ? "parseFailure" : d.validationErrors === null ? (schemaId ? "undetermined" : "schemaless") : d.validationErrors ? "invalid" : "valid",
+    astNodeCount: d.writtenShape?.astNodeCount ?? null,
+    maxAstDepth: d.writtenShape?.maxAstDepth ?? null,
+    writtenSpreadCount: d.writtenShape?.writtenSpreadCount ?? null,
+    maxWrittenSelectionSetWidth: d.writtenShape?.maxWrittenSelectionSetWidth ?? null,
+    maxWrittenSelectionSetDepth: d.writtenShape?.maxWrittenSelectionSetDepth ?? null,
+    maxOperationNameLength: d.writtenShape?.maxOperationNameLength ?? null,
+    maxFragmentNameLength: d.writtenShape?.maxFragmentNameLength ?? null,
+    maxLexicalTokenLength: l?.maxLexicalTokenLength ?? null, maxCommentLength: l?.maxCommentLength ?? null,
+    documentByteLength: d.documentByteLength, lexicalTokenCount: l?.tokens ?? null,
+    ignoredTokenCount: l?.ignoredTokens ?? null, ignoredByteLength: l?.ignoredBytes ?? null,
+    ignoredTokenFraction: l && total ? l.ignoredTokens / total : null,
+    numberOfLines: l?.lines ?? null, commentCount: l?.comments ?? null,
+    queryOperationCount: parsed ? d.queries : null, mutationOperationCount: parsed ? d.mutations : null,
+    subscriptionOperationCount: parsed ? d.subscriptions : null, anonymousOperationCount: parsed ? d.anonymousOperations : null,
+    namedFragmentCount: parsed ? d.fragmentDefinitions : null, unusedFragmentCount: parsed ? d.unusedFragments : null,
+    writtenDirectiveCount: parsed ? d.directiveUsagesWritten : null,
+    validationErrorCount: d.validationErrors, validationErrorsTruncated: d.validationErrorsTruncated,
+  };
+}
+
+function operationRow(o: ReturnType<typeof analyzeDocument>["ops"][number], documentId: string, operationId: string) {
+  return {
+    _documentId: documentId,
+    _operationId: operationId,
+    ...o.shape,
+    unusedVariableDefinitionCount: o.expansionTruncated ? null : o.shape.unusedVariableDefinitionCount,
+    operationKind: o.type, expansionTruncated: o.expansionTruncated,
+    fieldOccurrenceCount: o.totalFields, maxFieldDepth: o.maxFieldDepth, maxSelectionSetDepth: o.maxSelectionSetDepth,
+    aliasOccurrenceCount: o.totalAliases, maxAliasesPerField: o.maxAliasesPerField,
+    fragmentSpreadCount: o.totalFragmentSpreads, reachableFragmentCount: o.totalFragments,
+    variableDefinitionCount: o.totalVariables, directiveApplicationCount: o.totalDirectiveUsages,
+    conditionalDirectiveCount: o.conditionalDirectiveCount, conditionVariableCount: o.conditionVariableCount,
+    maxConditionalDirectiveDepth: o.maxConditionalDirectiveDepth, inlineFragmentCount: o.totalInlineFragments,
+    typenameFieldCount: o.typenameFields, maxListFieldDepth: o.maxListFieldDepth,
+    fieldCountByListDepth: o.fieldCountByListDepth, maxSelectionSetDepthByListDepth: o.maxSelectionSetDepthByListDepth,
+    maxTypeRepetitions: o.maxSelfReferentialDepth, deprecatedFieldOccurrenceCount: o.deprecatedFieldUsages,
+    mergedMeasurementComplete: o.mergedMeasurementComplete,
+    mergedRootFieldCount: o.mergedMeasurementComplete ? o.rootFields : null,
+    maxMergedSiblingWidth: o.mergedMeasurementComplete ? o.maxFieldsPerSelectionSet : null,
+    maxMergedFieldCount: o.mergedMeasurementComplete ? o.maxMergedFieldCount : null,
+  };
+}

@@ -2,11 +2,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import type { GraphQLSchema } from "graphql";
+import { Submission } from "./submission.ts";
 import { analyzeDocument, type DocumentStats, type OperationStats } from "./analyze.ts";
-import { summarize } from "./aggregate.ts";
+import { metricVersion, summarize } from "./aggregate.ts";
 import type { LexicalStats } from "./lexical.ts";
-import { findNearestSchema, loadDocuments, loadSchema } from "./load.ts";
+import { findNearestSchema, loadDocuments, loadSchemaSnapshot } from "./load.ts";
 import { renderReport } from "./report.ts";
 
 const HELP = `graphql-query-stats — static metrics for GraphQL documents
@@ -26,6 +26,9 @@ Options:
                     folder or a parent folder. For corpora where every test folder has its own schema.
                     Falls back to --schema when nothing is found.
   --out <dir>       Output folder for folder runs (default: ./query-stats-out)
+  --source-kind <kind>  Corpus origin, e.g. client or subgraph.
+  --sample-window <s>   Observation window for this submission.
+  --selection <text>    Public description of the document selection criterion.
   --buckets <n>     Target histogram buckets per metric (default: 20)
   --query <string>  Analyze one document given inline; prints JSON
   --stdin           Analyze one document from stdin; prints JSON
@@ -38,6 +41,9 @@ function main() {
     options: {
       schema: { type: "string", multiple: true },
       out: { type: "string", default: "query-stats-out" },
+      "source-kind": { type: "string" },
+      "sample-window": { type: "string" },
+      selection: { type: "string" },
       buckets: { type: "string", default: "20" },
       query: { type: "string" },
       stdin: { type: "boolean", default: false },
@@ -51,10 +57,10 @@ function main() {
   }
 
   const schemaPaths = values.schema ?? [];
-  let schema: GraphQLSchema | undefined;
+  let schema: ReturnType<typeof loadSchemaSnapshot> | undefined;
   if (schemaPaths.length) {
     try {
-      schema = loadSchema(schemaPaths);
+      schema = loadSchemaSnapshot(schemaPaths);
     } catch (e) {
       fail(`Could not load schema: ${(e as Error).message}`);
     }
@@ -63,7 +69,7 @@ function main() {
   // Single document → JSON on stdout
   if (values.query !== undefined || values.stdin) {
     const body = values.query ?? readFileSync(0, "utf8");
-    process.stdout.write(JSON.stringify(analyzeDocument(body, { schema }), null, 2) + "\n");
+    process.stdout.write(JSON.stringify({ metricVersion, ...analyzeDocument(body, { schema: schema?.schema }) }, null, 2) + "\n");
     return;
   }
 
@@ -72,32 +78,35 @@ function main() {
   if (!docs.length) fail("No .graphql, .gql or manifest .json files found.");
 
   // Per-document schema lookup (cached per schema file).
-  const schemaCache = new Map<string, GraphQLSchema | undefined>();
+  const schemaCache = new Map<string, typeof schema>();
   let schemaLoadFailures = 0;
-  const schemaFor = (file: string, root: string): GraphQLSchema | undefined => {
+  const schemaFor = (file: string, root: string): typeof schema => {
     if (!values["nearest-schema"]) return schema;
     const path = findNearestSchema(file, root);
     if (!path) return schema;
     if (!schemaCache.has(path)) {
       try {
-        schemaCache.set(path, loadSchema([path]));
+        schemaCache.set(path, loadSchemaSnapshot([path]));
       } catch (e) {
         schemaLoadFailures++;
         console.error(`warning: could not load ${path}: ${(e as Error).message}`);
-        schemaCache.set(path, schema);
+        schemaCache.set(path, undefined);
       }
     }
     return schemaCache.get(path);
   };
 
   let withSchema = 0;
-  const results = docs.map((d) => {
+  const submission = new Submission();
+  const results = docs.flatMap((d) => {
     const s = schemaFor(d.file, d.root);
+    const stats = submission.add(d.body, s);
+    if (!stats) return [];
     if (s) withSchema++;
-    return { id: d.id, stats: analyzeDocument(d.body, { schema: s }) };
+    return [{ id: d.id, stats }];
   });
   if (values["nearest-schema"]) {
-    console.log(`schemas: ${schemaCache.size} found, ${schemaLoadFailures} failed to load; ${withSchema}/${docs.length} documents analyzed with a schema\n`);
+    console.log(`schemas: ${schemaCache.size} found, ${schemaLoadFailures} failed to load; ${withSchema}/${results.length} documents analyzed with a schema\n`);
   }
   const bucketsArg = Number(values.buckets);
   const targetBuckets = Number.isInteger(bucketsArg) && bucketsArg > 0 ? bucketsArg : 20;
@@ -105,6 +114,10 @@ function main() {
 
   const out = values.out!;
   mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, "public.json"), JSON.stringify({
+    metricVersion, sourceKind: values["source-kind"] ?? null, sampleWindow: values["sample-window"] ?? null,
+    selectionCriterion: values.selection ?? null, schemas: submission.schemas, documents: submission.documents, operations: submission.operations,
+  }));
   writeFileSync(join(out, "documents.csv"), documentsCsv(results));
   writeFileSync(join(out, "operations.csv"), operationsCsv(results));
   writeFileSync(join(out, "summary.json"), JSON.stringify(summary, null, 2));
@@ -116,7 +129,7 @@ function main() {
     console.log(`\n${bad.length} document(s) failed to parse:`);
     bad.slice(0, 10).forEach((r) => console.log(`  ${r.id}: ${r.stats.parseError}`));
   }
-  console.log(`\nWrote ${join(out, "report.html")}, summary.json, documents.csv, operations.csv`);
+  console.log(`\nWrote ${join(out, "report.html")}, summary.json, documents.csv, operations.csv and public.json`);
 }
 
 // ---------- output helpers ----------
@@ -145,7 +158,7 @@ function documentsCsv(results: { id: string; stats: DocumentStats }[]): string {
   return csv([
     head,
     ...results.map(({ id, stats: d }) => [
-      id, ...LEX_COLS.map((k) => d.lexical?.[k]), d.operations, d.queries, d.mutations, d.subscriptions,
+      id, ...LEX_COLS.map((k) => k === "bytes" ? d.documentByteLength : d.lexical?.[k]), d.operations, d.queries, d.mutations, d.subscriptions,
       d.anonymousOperations, d.fragmentDefinitions, d.unusedFragments, d.directiveUsagesWritten, d.validationErrors,
       d.parseError ?? d.validationMessages[0] ?? "",
     ]),
@@ -157,7 +170,7 @@ function operationsCsv(results: { id: string; stats: DocumentStats }[]): string 
   return csv([
     head,
     ...results.flatMap(({ id, stats: d }) =>
-      d.ops.map((o) => [id, o.name, o.type, ...OP_COLS.map((k) => o[k]), d.lexical?.bytes, d.lexical?.tokens]),
+      d.ops.map((o) => [id, o.name, o.type, ...OP_COLS.map((k) => o[k]), d.documentByteLength, d.lexical?.tokens]),
     ),
   ]);
 }

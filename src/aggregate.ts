@@ -1,6 +1,8 @@
 import type { DocumentStats, OperationStats } from "./analyze.ts";
 import type { LexicalStats } from "./lexical.ts";
 
+export const metricVersion = 2;
+
 export interface MetricDef {
   key: string;
   label: string;
@@ -42,7 +44,7 @@ export const METRICS: MetricDef[] = [
   { key: "unusedFragments", label: "Unused fragments per document", level: "document", description: "Fragments no operation uses (invalid per spec).", get: (d) => (d.parseError ? null : d.unusedFragments) },
 
   // depth
-  op("maxFieldDepth", "Max field depth", "Fields from root to deepest leaf; root field = 1, __typename adds nothing."),
+  op("maxFieldDepth", "Max field depth", "Non-leaf fields on the deepest path; leaf-only operations have depth zero."),
   op("maxSelectionSetDepth", "Max selection set depth", "Selection set nesting, where inline fragments and fragment spreads also add a level."),
   op("maxListFieldDepth", "Max list field depth", "Most list-returning fields on one path — the multiplier chain behind response size.", { needsSchema: true }),
   op("maxSelfReferentialDepth", "Max self-referential depth", "Most times a type recurs on one path (user→friends→friends = 2).", { needsSchema: true }),
@@ -98,6 +100,7 @@ export interface MetricSummary {
 }
 
 export interface Summary {
+  metricVersion: number;
   generatedAt: string;
   schemaUsed: boolean;
   documents: number;
@@ -115,15 +118,22 @@ export function summarize(
   { schemaUsed, targetBuckets = 20 }: { schemaUsed: boolean; targetBuckets?: number },
 ): Summary {
   const allOps = results.flatMap((r) => r.stats.ops.map((o) => ({ doc: r.stats, op: o })));
+  const validDocs = results.filter(r => r.stats.validationErrors === 0 && !r.stats.parseError);
+  const validOps = allOps.filter(({ doc }) => doc.validationErrors === 0);
   const metrics: MetricSummary[] = [];
 
   for (const m of METRICS) {
     if (m.needsSchema && !schemaUsed) continue;
     const values: number[] = [];
     if (m.level === "document") {
-      for (const r of results) push(values, m.get(r.stats));
+      for (const r of validDocs) push(values, m.get(r.stats));
     } else {
-      for (const { doc, op } of allOps) if (!m.opType || op.type === m.opType) push(values, m.get(doc, op));
+      for (const { doc, op } of validOps) {
+        if (m.opType && op.type !== m.opType) continue;
+        const merged = ["rootFields", "maxFieldsPerSelectionSet", "mutationRootFields"].includes(m.key);
+        if (merged ? !op.mergedMeasurementComplete : op.expansionTruncated && m.key !== "totalVariables") continue;
+        push(values, m.get(doc, op));
+      }
     }
     if (!values.length) continue;
     metrics.push({ key: m.key, label: m.label, level: m.level, description: m.description, ...describe(values, targetBuckets) });
@@ -131,6 +141,7 @@ export function summarize(
 
   const docs = results.map((r) => r.stats);
   return {
+    metricVersion,
     generatedAt: new Date().toISOString(),
     schemaUsed,
     documents: docs.length,

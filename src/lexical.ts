@@ -12,6 +12,8 @@ import { Lexer, Source, TokenKind, type Token } from "graphql";
  */
 export interface LexicalStats {
   bytes: number;
+  maxLexicalTokenLength: number;
+  maxCommentLength: number;
   lines: number;
   tokens: number;
   ignoredTokens: number;
@@ -26,6 +28,8 @@ const utf8 = (s: string) => Buffer.byteLength(s, "utf8");
 export function lexicalStats(body: string): LexicalStats {
   const stats: LexicalStats = {
     bytes: utf8(body),
+    maxLexicalTokenLength: 0,
+    maxCommentLength: 0,
     lines: countLines(body),
     tokens: 0,
     ignoredTokens: 0,
@@ -51,11 +55,13 @@ export function lexicalStats(body: string): LexicalStats {
     if (t.start > prevEnd) countGap(body.slice(prevEnd, t.start), stats);
     if (t.kind === TokenKind.COMMENT) {
       const text = body.slice(t.start, t.end);
+      stats.maxCommentLength = Math.max(stats.maxCommentLength, utf8(text));
       stats.comments++;
       stats.commentBytes += utf8(text);
       stats.ignoredTokens++;
       stats.ignoredBytes += utf8(text);
     } else if (t.kind !== TokenKind.SOF && t.kind !== TokenKind.EOF) {
+      stats.maxLexicalTokenLength = Math.max(stats.maxLexicalTokenLength, utf8(body.slice(t.start, t.end)));
       stats.tokens++;
     }
     prevEnd = Math.max(prevEnd, t.end);

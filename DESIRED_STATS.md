@@ -7,8 +7,8 @@ Which limits would existing operations exceed, on how many schemas, and how ofte
 The primary dataset is **one observed value for each applicable metric on each schema, document or operation**, before choosing histogram bins or limits. The two list-depth profiles retain one value per exact depth on the operation. For example, one operation might have `maxFieldDepth = 12` and `maxListFieldDepth = 1`; another might have 9 and 3. Keep those pairs intact.
 
 - **Schema:** one row per distinct schema snapshot, identified by a pseudonymous `schemaId`.
-- **Document:** one row per distinct source text per schema, with `documentId`, `schemaId` (null if unavailable) and `validationStatus` (valid, invalid, schemaless, parse failure or undetermined).
-- **Operation:** one row per included operation definition in that document, linked by `documentId` and identified by a document-scoped `operationId`. Each row carries equal weight, regardless of request frequency.
+- **Document:** one row per distinct source text per schema, with `_documentId`, `schemaId` (null if unavailable) and `validationStatus` (valid, invalid, schemaless, parse failure or undetermined).
+- **Operation:** one row per included operation definition in that document, linked by `_documentId` and identified by a document-scoped `_operationId`. Each row carries equal weight, regardless of request frequency.
 
 Record the metric-definition version, whether documents are client operations or gateway-generated subgraph operations, the sample window and selection criterion (for example, documents executed at least once in the past week). Publish measurements and opaque IDs. Keep source text, names, diagnostic messages and request frequencies private. Flag any metric that is only a lower bound.
 

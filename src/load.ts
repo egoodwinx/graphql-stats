@@ -1,23 +1,29 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
-import { buildASTSchema, buildClientSchema, parse, visit, Kind, type GraphQLSchema } from "graphql";
+import { buildASTSchema, buildClientSchema, printSchema, parse, visit, Kind, type GraphQLSchema } from "graphql";
 
 const SCHEMA_EXT = new Set([".graphqls", ".graphql", ".gql"]);
 const DOC_EXT = new Set([".graphql", ".gql"]);
 
 /** Load a schema from SDL file(s), a directory of SDL files, or an introspection JSON result. */
 export function loadSchema(paths: string[]): GraphQLSchema {
+  return loadSchemaSnapshot(paths).schema;
+}
+
+export function loadSchemaSnapshot(paths: string[]) {
   const files = paths.flatMap((p) =>
     statSync(p).isDirectory() ? walk(p).filter((f) => SCHEMA_EXT.has(extname(f))) : [p],
   );
   if (files.length === 1 && extname(files[0]) === ".json") {
     const json = JSON.parse(readFileSync(files[0], "utf8"));
-    return buildClientSchema(json.data ?? json);
+    const schema = buildClientSchema(json.data ?? json);
+    return { schema, source: printSchema(schema) };
   }
-  const sdl = parse(files.map((f) => readFileSync(f, "utf8")).join("\n"));
+  const source = files.map((f) => readFileSync(f, "utf8")).join("\n");
+  const sdl = parse(source);
   // assumeValidSDL tolerates unknown directives (e.g. federation's @key) in vendor schemas.
   try {
-    return buildASTSchema(sdl, { assumeValidSDL: true });
+    return { schema: buildASTSchema(sdl, { assumeValidSDL: true }), source };
   } catch (e) {
     if (!(e instanceof RangeError)) throw e;
     // graphql-js 16 builds default values eagerly, so an input type whose field default refers to
@@ -32,7 +38,7 @@ export function loadSchema(paths: string[]): GraphQLSchema {
       [Kind.INPUT_OBJECT_TYPE_DEFINITION]: dropFieldDefaults,
       [Kind.INPUT_OBJECT_TYPE_EXTENSION]: dropFieldDefaults,
     });
-    return buildASTSchema(stripped, { assumeValidSDL: true });
+    return { schema: buildASTSchema(stripped, { assumeValidSDL: true }), source };
   }
 }
 

@@ -4,14 +4,14 @@ Static metrics for GraphQL documents: depth, breadth, aliases, directives, intro
 Point it at a folder of queries (optionally with a schema) and it writes histograms and percentiles you can use to
 choose limits, e.g. "a max depth of 8 allows 99.5% of real operations".
 
-Its only runtime dependency is `graphql`. It needs Node 18+.
+Its only runtime dependency is `graphql`. It needs Node 22.18 or later.
 
 ## Usage
 
 ```sh
 npm install
 
-# A folder (recursive) → report.html, summary.json, documents.csv, operations.csv
+# A folder (recursive) → report.html, summary.json, public.json, documents.csv, operations.csv
 npm run stats -- ./queries --schema ./schema.graphqls --out ./out
 
 # One document → JSON on stdout
@@ -34,7 +34,7 @@ deprecated field usage and validation. Without one, those metrics are left out.
 `*.graphqls` file, found in its own folder or a parent folder. Use this for corpora where each test folder has
 its own schema, such as `graphql-conformance/corpus`. Documents with no schema nearby fall back to `--schema`.
 If a schema crashes graphql-js 16 because an input field's default value refers to its own type, the schema is
-reloaded without those input-field defaults. They don't affect any metric.
+reloaded without those input-field defaults. Validation then uses the reconstructed schema.
 
 ```sh
 npm run stats -- ./graphql-conformance/corpus --nearest-schema --out ./out-conformance
@@ -55,13 +55,19 @@ const stats = analyzeDocument(queryString, { schema }); // schema optional
 |---|---|
 | `report.html` | One histogram per metric with p50/p90/p95/p99/max. Hover a bar to see its count and the cumulative %. Each chart has a table view. |
 | `summary.json` | The same data in machine-readable form: percentiles plus histogram buckets with cumulative %. |
-| `operations.csv` | One row per operation, with every operation metric. |
+| `operations.csv` | One row per operation, with local diagnostic metrics. |
 | `documents.csv` | One row per document: parse-cost metrics, counts, the first parse or validation error. |
+
+### Public submission
+
+Share `public.json`. Its `schemas`, `documents` and `operations` arrays follow [the metric glossary](DESIRED_STATS.md). Set `GRAPHQL_STATS_KEY` to a private, stable secret for reproducible HMAC-SHA-512 IDs. By default each run uses a fresh random key. Schema IDs cover the assembled SDL (printed SDL for introspection inputs). Document IDs bind the schema ID and exact source bytes. Operation IDs bind the document ID and operation index. Identical documents within a schema count once. Supply public sampling metadata with `--source-kind`, `--sample-window` and `--selection`. The CSVs contain local names, paths and diagnostics.
+
+Join operations to documents by `_documentId`. For runtime-limit comparisons select `validationStatus === "valid"`. Expanded occurrence counts and maxima may be lower bounds when `expansionTruncated` is true. Use the list-depth profiles for paired-depth measurements only when expansion completed. Merged measurements have an independent `mergedMeasurementComplete` flag. Unknown merged measurements are null. The histogram report summarizes validated inputs; schemaless and invalid rows remain available in the public dataset. Pagination metrics use scalar Int arguments named `first` and `last`.
 
 ## Metrics
 
 **How metrics are counted.** Operation metrics are measured with every fragment spread **expanded in place**,
-because that's what the server executes. A fragment spread twice counts twice. If expansion exceeds
+for syntactic occurrence counts. Merged measurements combine compatible response keys separately. A fragment spread twice counts twice. If expansion exceeds
 1,000,000 visited nodes (for example, a fragment that spreads another fragment repeatedly, many levels
 deep), the operation is marked `expansionTruncated` and its totals become lower bounds.
 
@@ -81,7 +87,7 @@ directives as written, and validation errors.
 ### Depth (per operation)
 | Metric | Definition |
 |---|---|
-| `maxFieldDepth` | Fields from the root to the deepest leaf. The root field is 1. `__typename` doesn't add depth |
+| `maxFieldDepth` | Non-leaf fields on the deepest expanded path. Leaf-only operations have depth 0 |
 | `maxSelectionSetDepth` | Selection set nesting. Inline fragments and fragment spreads also add a level |
 | `maxListFieldDepth` † | Most list-returning fields on one path. This chain multiplies response size |
 | `maxSelfReferentialDepth` † | Most times one type recurs on a path. `user { friends { friends } }` = 2; 0 means no recursion |
