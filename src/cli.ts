@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { Submission } from "./submission.ts";
 import { analyzeDocument, type DocumentStats, type OperationStats } from "./analyze.ts";
@@ -26,7 +27,8 @@ Options:
                     folder or a parent folder. For corpora where every test folder has its own schema.
                     Falls back to --schema when nothing is found.
   --out <dir>       Output folder for folder runs (default: ./query-stats-out)
-  --source-kind <kind>  Corpus origin, e.g. client or subgraph.
+  --omit-sensitive     Skip schema-shape metrics and literal page-size values.
+  --source-kind <kind>  client, subgraph, mixed, unknown, or not-applicable.
   --sample-window <s>   Observation window for this submission.
   --selection <text>    Public description of the document selection criterion.
   --buckets <n>     Target histogram buckets per metric (default: 20)
@@ -35,12 +37,36 @@ Options:
   -h, --help        Show this help
 `;
 
-function main() {
+const sourceKinds = ["client", "subgraph", "mixed", "unknown", "not-applicable"];
+
+async function samplingContext(values: { "source-kind"?: string; "sample-window"?: string; selection?: string }) {
+  const terminal = process.stdin.isTTY && process.stderr.isTTY
+    ? createInterface({ input: process.stdin, output: process.stderr }) : undefined;
+  async function answer(flag: keyof typeof values, question: string, choices?: string[]) {
+    let value = values[flag]?.trim();
+    while (!value || (choices && !choices.includes(value))) {
+      if (!terminal) throw new Error(`Supply --${flag}. ${question}`);
+      value = (await terminal.question(`${question} `)).trim();
+    }
+    return value;
+  }
+  try {
+    const sourceKind = await answer("source-kind", `Document origin (${sourceKinds.join("/")})?`, sourceKinds);
+    const sampleWindow = await answer("sample-window", "Observation dates (or unknown/not-applicable)?");
+    const selectionCriterion = await answer("selection", "How were documents selected (or unknown/not-applicable)?");
+    return { sourceKind, sampleWindow, selectionCriterion };
+  } finally {
+    terminal?.close();
+  }
+}
+
+async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
       schema: { type: "string", multiple: true },
       out: { type: "string", default: "query-stats-out" },
+      "omit-sensitive": { type: "boolean", default: false },
       "source-kind": { type: "string" },
       "sample-window": { type: "string" },
       selection: { type: "string" },
@@ -69,10 +95,11 @@ function main() {
   // Single document → JSON on stdout
   if (values.query !== undefined || values.stdin) {
     const body = values.query ?? readFileSync(0, "utf8");
-    process.stdout.write(JSON.stringify({ metricVersion, ...analyzeDocument(body, { schema: schema?.schema }) }, null, 2) + "\n");
+    process.stdout.write(JSON.stringify({ metricVersion, ...analyzeDocument(body, { schema: schema?.schema, omitSensitive: values["omit-sensitive"] }) }, null, 2) + "\n");
     return;
   }
 
+  const context = await samplingContext(values);
   const { docs, warnings } = loadDocuments(positionals, schemaPaths);
   warnings.forEach((w) => console.error(`warning: ${w}`));
   if (!docs.length) fail("No .graphql, .gql or manifest .json files found.");
@@ -97,7 +124,7 @@ function main() {
   };
 
   let withSchema = 0;
-  const submission = new Submission();
+  const submission = new Submission(undefined, values["omit-sensitive"]);
   const results = docs.flatMap((d) => {
     const s = schemaFor(d.file, d.root);
     const stats = submission.add(d.body, s);
@@ -113,15 +140,17 @@ function main() {
   const summary = summarize(results, { schemaUsed: withSchema > 0, targetBuckets });
 
   const out = values.out!;
-  mkdirSync(out, { recursive: true });
-  writeFileSync(join(out, "public.json"), JSON.stringify({
-    metricVersion, sourceKind: values["source-kind"] ?? null, sampleWindow: values["sample-window"] ?? null,
-    selectionCriterion: values.selection ?? null, schemas: submission.schemas, documents: submission.documents, operations: submission.operations,
+  const publicDir = join(out, "public");
+  const privateDir = join(out, "private");
+  mkdirSync(publicDir, { recursive: true });
+  mkdirSync(privateDir, { recursive: true });
+  writeFileSync(join(publicDir, "public.json"), JSON.stringify({
+    metricVersion, ...context, sensitiveMetricsOmitted: values["omit-sensitive"], schemas: submission.schemas, documents: submission.documents, operations: submission.operations,
   }));
-  writeFileSync(join(out, "documents.csv"), documentsCsv(results));
-  writeFileSync(join(out, "operations.csv"), operationsCsv(results));
-  writeFileSync(join(out, "summary.json"), JSON.stringify(summary, null, 2));
-  writeFileSync(join(out, "report.html"), renderReport(summary));
+  writeFileSync(join(privateDir, "documents.csv"), documentsCsv(results));
+  writeFileSync(join(privateDir, "operations.csv"), operationsCsv(results));
+  writeFileSync(join(privateDir, "summary.json"), JSON.stringify(summary, null, 2));
+  writeFileSync(join(privateDir, "report.html"), renderReport(summary));
 
   printTable(summary);
   const bad = results.filter((r) => r.stats.parseError);
@@ -129,7 +158,7 @@ function main() {
     console.log(`\n${bad.length} document(s) failed to parse:`);
     bad.slice(0, 10).forEach((r) => console.log(`  ${r.id}: ${r.stats.parseError}`));
   }
-  console.log(`\nWrote ${join(out, "report.html")}, summary.json, documents.csv, operations.csv and public.json`);
+  console.log(`\nReview ${join(publicDir, "public.json")} before sharing. Local reports: ${privateDir}`);
 }
 
 // ---------- output helpers ----------
@@ -192,4 +221,4 @@ function fail(msg: string): never {
   process.exit(1);
 }
 
-main();
+main().catch(error => fail(error.message));

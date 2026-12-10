@@ -1,8 +1,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { buildASTSchema, buildClientSchema, printSchema, parse, visit, Kind, type GraphQLSchema } from "graphql";
 
-const SCHEMA_EXT = new Set([".graphqls", ".graphql", ".gql"]);
 const DOC_EXT = new Set([".graphql", ".gql"]);
 
 /** Load a schema from SDL file(s), a directory of SDL files, or an introspection JSON result. */
@@ -12,12 +11,15 @@ export function loadSchema(paths: string[]): GraphQLSchema {
 
 export function loadSchemaSnapshot(paths: string[]) {
   const files = paths.flatMap((p) =>
-    statSync(p).isDirectory() ? walk(p).filter((f) => SCHEMA_EXT.has(extname(f))) : [p],
+    statSync(p).isDirectory() ? walk(p).filter((f) => extname(f) === ".graphqls") : [p],
   );
   if (files.length === 1 && extname(files[0]) === ".json") {
     const json = JSON.parse(readFileSync(files[0], "utf8"));
     const schema = buildClientSchema(json.data ?? json);
     return { schema, source: printSchema(schema) };
+  }
+  if (!files.length || files.some(file => extname(file) !== ".graphqls")) {
+    throw new Error("Schema SDL must use .graphqls files (or supply a single introspection .json file).");
   }
   const source = files.map((f) => readFileSync(f, "utf8")).join("\n");
   const sdl = parse(source);
@@ -67,8 +69,12 @@ export function loadDocuments(paths: string[], exclude: string[] = []): { docs: 
   let skippedJson = 0;
 
   for (const root of paths) {
+    if (exclude.some(p => {
+      const rel = relative(resolve(p), resolve(root));
+      return rel === "" || (!rel.startsWith(".." + sep) && rel !== ".." && !isAbsolute(rel));
+    })) continue;
     const isDir = statSync(root).isDirectory();
-    const files = isDir ? walk(root) : [root];
+    const files = isDir ? walk(root, skip) : [root];
     for (const file of files) {
       if (skip.has(resolve(file))) continue;
       const id = isDir ? relative(root, file) : file;
@@ -141,12 +147,13 @@ export function findNearestSchema(file: string, root: string): string | undefine
   }
 }
 
-function walk(dir: string): string[] {
+function walk(dir: string, skip?: Set<string>): string[] {
   const out: string[] = [];
   for (const name of readdirSync(dir).sort()) {
     if (name === "node_modules" || name.startsWith(".")) continue;
     const p = join(dir, name);
-    if (statSync(p).isDirectory()) out.push(...walk(p));
+    if (skip?.has(resolve(p))) continue;
+    if (statSync(p).isDirectory()) out.push(...walk(p, skip));
     else out.push(p);
   }
   return out;

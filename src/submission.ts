@@ -1,7 +1,9 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { schemaStats } from "./schemaStats.ts";
 import { analyzeDocument } from "./analyze.ts";
 import type { loadSchemaSnapshot } from "./load.ts";
+
+import { submissionKey } from "./localKey.ts";
 
 type Snapshot = ReturnType<typeof loadSchemaSnapshot>;
 
@@ -19,16 +21,18 @@ function registerId(digest: string, known: Map<string, string>) {
 }
 
 export class Submission {
-  private readonly key: string | Buffer;
+  private readonly key: string;
+  private readonly omitSensitive: boolean;
   private readonly snapshots = new WeakMap<Snapshot, string>();
   private readonly documentDigests = new Map<string, string>();
   private readonly schemaDigests = new Map<string, string>();
-  readonly schemas: ({ schemaId: string } & ReturnType<typeof schemaStats>)[] = [];
+  readonly schemas: ({ schemaId: string } & Partial<ReturnType<typeof schemaStats>>)[] = [];
   readonly documents: ReturnType<typeof documentRow>[] = [];
   readonly operations: ReturnType<typeof operationRow>[] = [];
 
-  constructor(key = process.env.GRAPHQL_STATS_KEY) {
-    this.key = key || randomBytes(64);
+  constructor(key = submissionKey(), omitSensitive = false) {
+    this.key = key;
+    this.omitSensitive = omitSensitive;
   }
 
   private id(...parts: string[]) {
@@ -48,13 +52,13 @@ export class Submission {
       const { prefix, isNew } = registerId(schemaId, this.schemaDigests);
       this.snapshots.set(snapshot, schemaId);
       if (isNew) {
-        this.schemas.push({ schemaId: prefix, ...schemaStats(snapshot.schema) });
+        this.schemas.push({ schemaId: prefix, ...(this.omitSensitive ? {} : schemaStats(snapshot.schema)) });
       }
     }
     const documentId = this.id("document-v2", schemaId ?? "", body);
     const { prefix, isNew } = registerId(documentId, this.documentDigests);
     if (!isNew) return;
-    const stats = analyzeDocument(body, { schema: snapshot?.schema });
+    const stats = analyzeDocument(body, { schema: snapshot?.schema, omitSensitive: this.omitSensitive });
     this.documents.push(documentRow(stats, prefix, schemaId?.slice(0, publicIdLength) ?? null));
     stats.ops.forEach((op, index) => {
       const operationId = this.id("operation-v2", documentId, String(index));

@@ -133,3 +133,16 @@ test("findNearestSchema returns undefined when nothing is found within the root"
     assert.equal(found, undefined);
   });
 });
+
+test("schema directories accept only .graphqls SDL and are excluded from document discovery", () => {
+  withTmpDir(dir => {
+    const sdl = join(dir, "schema");
+    mkdirSync(sdl);
+    writeFileSync(join(sdl, "schema.graphqls"), "type Query { x: Int }");
+    writeFileSync(join(sdl, "old.graphql"), "type Legacy { y: ID }");
+    writeFileSync(join(dir, "query.graphql"), "{ x }");
+    assert.equal(loadSchema([sdl]).getType("Legacy"), undefined);
+    assert.throws(() => loadSchema([join(sdl, "old.graphql")]), /\.graphqls/);
+    assert.deepEqual(loadDocuments([dir, join(sdl, "old.graphql")], [sdl]).docs.map(d => d.id), ["query.graphql"]);
+  });
+});

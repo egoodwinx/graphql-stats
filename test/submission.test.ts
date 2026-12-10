@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,12 +21,14 @@ test("public CLI dataset supports joint policies across schemas using only opaqu
   writeFileSync(join(roots[1], "malformed.graphql"), "{ %é");
   writeFileSync(join(roots[2], "same.graphql"), multi);
   const out = join(dir, "out");
-  const run = () => execFileSync(process.execPath, ["src/cli.ts", ...roots, "--nearest-schema", "--out", out], {
+  const run = () => execFileSync(process.execPath, ["src/cli.ts", ...roots, "--nearest-schema", "--out", out, "--source-kind", "mixed", "--sample-window", "unknown", "--selection", "All fixtures"], {
     env: {...process.env, GRAPHQL_STATS_KEY: "private-test-key"},
   });
   run();
   const read = (file: string) => readFileSync(join(out, file), "utf8");
-  const raw = read("public.json");
+  assert.deepEqual(readdirSync(join(out, "public")), ["public.json"]);
+  assert.deepEqual(readdirSync(join(out, "private")).sort(), ["documents.csv", "operations.csv", "report.html", "summary.json"]);
+  const raw = read("public/public.json");
   const data = JSON.parse(raw);
   assert.equal(data.schemas.length, 2);
   assert.ok(data.schemas.every((s: any) => s.maxReturnTypeListDepth === 2));
@@ -50,7 +52,34 @@ test("public CLI dataset supports joint policies across schemas using only opaqu
   const both = valid.filter((o: any) => o.maxFieldDepth > 0 && o.aliasOccurrenceCount > 0);
   assert.deepEqual([valid.length, any.length, both.length, new Set(any.map((o: any) => schemaFor.get(o._documentId))).size], [3, 2, 1, 2]);
   assert.equal(data.documents.find((d: any) => d.validationStatus === "parseFailure").documentByteLength, 5);
-  assert.equal(JSON.parse(read("summary.json")).metrics.find((m: any) => m.key === "maxFieldDepth").n, 3);
+  assert.equal(JSON.parse(read("private/summary.json")).metrics.find((m: any) => m.key === "maxFieldDepth").n, 3);
   run();
-  assert.equal(read("public.json"), raw);
+  assert.equal(read("public/public.json"), raw);
+});
+
+test("batch CLI requires context, reuses its local key, and can skip sensitive measurements", t => {
+  const dir = mkdtempSync(join(tmpdir(), "graphql-stats-settings-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const schema = join(dir, "schema.graphqls");
+  const file = join(dir, "query.gql");
+  writeFileSync(schema, "type Query { users(first: Int): [ID] }");
+  writeFileSync(file, "{ users(first: 37) }");
+  const env = {...process.env, GRAPHQL_STATS_KEY: "", XDG_CONFIG_HOME: join(dir, "config")};
+  const run = (...flags: string[]) => execFileSync(process.execPath, ["src/cli.ts", file, "--schema", schema, "--out", dir, ...flags], {env, stdio: "pipe"});
+  assert.throws(() => run(), /Supply --source-kind/);
+  assert.throws(() => run("--source-kind", "invalid"), /Supply --source-kind/);
+  assert.throws(() => run("--source-kind", "client"), /Supply --sample-window/);
+  assert.throws(() => run("--source-kind", "client", "--sample-window", "unknown"), /Supply --selection/);
+  const flags = ["--source-kind", "client", "--sample-window", "not-applicable", "--selection", "fixtures"];
+  const read = () => JSON.parse(readFileSync(join(dir, "public/public.json"), "utf8"));
+  run(...flags);
+  const full = read();
+  assert.equal(full.operations[0].maxLiteralPageSize, 37);
+  run(...flags, "--omit-sensitive");
+  const reduced = read();
+  assert.equal(reduced.sensitiveMetricsOmitted, true);
+  assert.equal(reduced.operations[0].maxLiteralPageSize, null);
+  assert.deepEqual(reduced.schemas, [{schemaId: full.schemas[0].schemaId}]);
+  assert.equal(reduced.operations[0]._operationId, full.operations[0]._operationId);
+  assert.equal(reduced.documents[0]._documentId, full.documents[0]._documentId);
 });

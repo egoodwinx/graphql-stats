@@ -116,6 +116,7 @@ export interface DocumentStats {
 }
 
 export interface AnalyzeOptions {
+  omitSensitive?: boolean;
   schema?: GraphQLSchema;
   /** Max nodes visited per operation while expanding fragments. */
   expansionBudget?: number;
@@ -200,7 +201,7 @@ export function analyzeDocument(body: string, opts: AnalyzeOptions = {}): Docume
 function analyzeOperation(
   op: OperationDefinitionNode,
   fragments: Map<string, FragmentDefinitionNode>,
-  { schema, expansionBudget = 1_000_000 }: AnalyzeOptions,
+  { schema, expansionBudget = 1_000_000, omitSensitive }: AnalyzeOptions,
   valid: boolean,
 ): OperationStats {
   const shape = operationShape(!!schema);
@@ -428,7 +429,7 @@ function analyzeOperation(
           else if (val.kind === Kind.VARIABLE) shape.variablePageSizeCount!++;
           else {
             shape.literalPageSizeCount!++;
-            if (val.kind === Kind.INT) shape.maxLiteralPageSize = Math.max(shape.maxLiteralPageSize ?? -Infinity, Number(val.value));
+            if (!omitSensitive && val.kind === Kind.INT) shape.maxLiteralPageSize = Math.max(shape.maxLiteralPageSize ?? -Infinity, Number(val.value));
           }
         }
         if (def.deprecationReason != null) s.deprecatedFieldUsages!++;
