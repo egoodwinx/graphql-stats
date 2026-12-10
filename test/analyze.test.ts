@@ -61,6 +61,33 @@ test("fragment spreads are expanded and merged into the owning selection set", (
   assert.equal(op.maxFieldsPerSelectionSet, 2); // id (via fragment) + name, merged
 });
 
+test("aliased __typename adds no field depth", () => {
+  const { ops } = analyzeDocument('{ user(id: "1") { kind: __typename } }', { schema });
+  assert.equal(ops[0].maxFieldDepth, 1);
+  assert.equal(ops[0].typenameFields, 1);
+});
+
+test("merged breadth combines subselections of repeated response names", { todo: true }, () => {
+  const doc = '{ user(id: "1") { id } user(id: "1") { name } }';
+  const { ops, validationErrors } = analyzeDocument(doc, { schema });
+  assert.equal(validationErrors, 0);
+  assert.equal(ops[0].rootFields, 1);
+  assert.equal(ops[0].maxFieldsPerSelectionSet, 2);
+});
+
+test("merged breadth counts mutually exclusive type branches separately", { todo: true }, () => {
+  const unionSchema = buildSchema(`
+    type Query { animal: Animal }
+    union Animal = Cat | Dog
+    type Cat { fur: String }
+    type Dog { bark: String }
+  `);
+  const doc = "{ animal { ... on Cat { fur } ... on Dog { bark } } }";
+  const { ops, validationErrors } = analyzeDocument(doc, { schema: unionSchema });
+  assert.equal(validationErrors, 0);
+  assert.equal(ops[0].maxFieldsPerSelectionSet, 1);
+});
+
 test("unused fragments are counted at the document level", () => {
   const doc = `
     query Q { user(id: "1") { id } }

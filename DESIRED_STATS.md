@@ -14,7 +14,7 @@ Record the metric-definition version, whether documents are client operations or
 
 From valid, fully measured rows the WG can derive histograms, p50/p90/p95/p99, counts above any proposed limit, and counts of distinct schemas affected. A cutoff is inclusive. For a combination of limits, count operations failing any, only one, or a particular combination. If a contributor can share only aggregates, give eligible counts and counts above common cutoffs for both operations (documents for document limits) and schemas. Include joint failure counts for the agreed policy: separate histograms cannot recover overlap.
 
-For a depth limit of 12, the relevant value on each operation is `maxFieldDepth`: one field at depth 13 is enough to exceed the limit. The WG can compute percentiles across those maxima later. For cost questions, `fieldCountByListDepth` preserves how many field occurrences sit beneath each number of lists.
+For a depth limit of 12, the relevant value on each operation is `maxFieldDepth`: one path through 13 non-leaf fields is enough to exceed the limit. The WG can compute percentiles across those maxima later. For cost questions, `fieldCountByListDepth` preserves how many field occurrences sit beneath each number of lists.
 
 ## Document statistics
 
@@ -44,7 +44,8 @@ A **field occurrence** is one visit to a Field in the operation with named sprea
 - `maxFieldNameLength`, `maxResponseKeyLength` — One UTF-8 byte length per expanded field occurrence. For the first use the underlying field name. For the second use the response name (alias when present, otherwise field name). For `nickname: displayName` the two lengths are 11 and 8. Compute both before merging.
 - `operationKind` — Query, mutation or subscription.
 - `fieldOccurrenceCount`, `writtenFieldCount` — Expanded field occurrences, and Fields as written in the operation and its distinct reachable fragment definitions, counting each definition once.
-- `maxFieldDepth`, `maxSelectionSetDepth` — Most fields or selection sets, respectively, on one expanded path. Root field and root set each start at 1. Entering a fragment adds a set but no field.
+- `maxFieldDepth` — Most non-leaf fields on one expanded path. A field adds 1 exactly when it has a selection set. A leaf-only operation has depth 0.
+- `maxSelectionSetDepth` — Most selection sets on one expanded path. Count the operation's root set, each field's child set, each inline fragment's set and the set entered at each named spread. Input-object braces do not count. For a complete operation this is at least `maxFieldDepth + 1`.
 - `rootFieldOccurrenceCount`, `maxSiblingFieldOccurrenceCount` — Size of the root sibling group and largest sibling group, respectively.
 - `aliasOccurrenceCount`, `maxAliasesPerField` — Aliased field occurrences, and most distinct explicit aliases of one field name in one sibling group.
 - `maxOccurrencesPerResponsePath` — Most field occurrences with the same sequence of response names from the root.
@@ -60,8 +61,8 @@ A **field occurrence** is one visit to a Field in the operation with named sprea
 - `directiveApplicationCount`, `maxDirectivesPerNode` — Total directive applications and most on one AST node. Include directives on the operation and its variable definitions once, and on selections and reached fragment definitions at each visit.
 - `maxSameDirectivePerNode` — Most applications of a single directive name on one AST node.
 - `inlineFragmentCount`, `deferSiteCount`, `streamSiteCount` — Expanded visits to inline fragments and to applications of `@defer` and `@stream`, respectively, irrespective of conditions.
-- `conditionalSelectionCount`, `conditionVariableCount` — Expanded selections bearing either or both of `@skip` and `@include`, and distinct variable names in their `if` arguments.
-- `maxConditionalSelectionDepth` — Most selections bearing `@skip` or `@include` on one expanded path, including spreads and inline fragments. A selection bearing both counts once.
+- `conditionalDirectiveCount`, `conditionVariableCount` — Applications of `@skip` and `@include` on expanded selections, and distinct variable names in their `if` arguments. A selection bearing both contributes 2 applications, even when both refer to the same variable.
+- `maxConditionalDirectiveDepth` — Most conditional directive applications on one expanded path. Include applications on fields, named spreads and inline fragments. A selection bearing both directives contributes 2.
 - `maxIntrospectionFieldDepth`, `maxIntrospectionSiblingWidth` — Field depth and sibling width restricted to branches whose root field is `__type` or `__schema`, including that root field.
 - `schemaIntrospectionRootCount`, `typeIntrospectionRootCount` — Root field occurrences selecting `__schema` and `__type`, respectively, regardless of alias. Compare their sum with `rootFieldOccurrenceCount` to distinguish pure, mixed and ordinary operations.
 - `maxApplicationFieldDepth`, `maxApplicationSiblingWidth` — Field depth and sibling width after excluding branches rooted at `__schema` or `__type`. These isolate application limits in mixed operations.
