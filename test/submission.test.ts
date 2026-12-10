@@ -32,6 +32,13 @@ test("public CLI dataset supports joint policies across schemas using only opaqu
   assert.ok(data.schemas.every((s: any) => s.maxReturnTypeListDepth === 2));
   for (const row of data.documents) assert.equal(Object.keys(row)[0], "_documentId");
   for (const row of data.operations) assert.deepEqual(Object.keys(row).slice(0, 2), ["_documentId", "_operationId"]);
+  const schemaIds = new Set(data.schemas.map((s: any) => s.schemaId));
+  for (const id of schemaIds) assert.match(String(id), /^[0-9a-f]{16}$/);
+  for (const row of data.documents) {
+    assert.match(row._documentId, /^[0-9a-f]{16}$/);
+    if (row.schemaId !== null) assert.ok(schemaIds.has(row.schemaId));
+  }
+  for (const row of data.operations) assert.match(row._operationId, /^[0-9a-f]{128}$/);
   assert.equal(data.documents.length, 5);
   assert.equal(data.operations.length, 6);
   assert.equal(new Set(data.operations.map((o: any) => o._operationId)).size, 6);

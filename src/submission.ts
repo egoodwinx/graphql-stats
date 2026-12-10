@@ -5,11 +5,24 @@ import type { loadSchemaSnapshot } from "./load.ts";
 
 type Snapshot = ReturnType<typeof loadSchemaSnapshot>;
 
+// Fixed-width prefixes stay stable when the same document appears in another sample.
+const publicIdLength = 16;
+
+function registerId(digest: string, known: Map<string, string>) {
+  const prefix = digest.slice(0, publicIdLength);
+  const previous = known.get(prefix);
+  if (previous !== undefined && previous !== digest) {
+    throw new Error("Public ID prefix collision. Use a different GRAPHQL_STATS_KEY and regenerate the submission.");
+  }
+  known.set(prefix, digest);
+  return { prefix, isNew: previous === undefined };
+}
+
 export class Submission {
   private readonly key: string | Buffer;
   private readonly snapshots = new WeakMap<Snapshot, string>();
-  private readonly seenDocuments = new Set<string>();
-  private readonly seenSchemas = new Set<string>();
+  private readonly documentDigests = new Map<string, string>();
+  private readonly schemaDigests = new Map<string, string>();
   readonly schemas: ({ schemaId: string } & ReturnType<typeof schemaStats>)[] = [];
   readonly documents: ReturnType<typeof documentRow>[] = [];
   readonly operations: ReturnType<typeof operationRow>[] = [];
@@ -32,20 +45,20 @@ export class Submission {
     let schemaId = snapshot && this.snapshots.get(snapshot);
     if (snapshot && !schemaId) {
       schemaId = this.id("schema-v1", snapshot.source);
+      const { prefix, isNew } = registerId(schemaId, this.schemaDigests);
       this.snapshots.set(snapshot, schemaId);
-      if (!this.seenSchemas.has(schemaId)) {
-        this.seenSchemas.add(schemaId);
-        this.schemas.push({ schemaId, ...schemaStats(snapshot.schema) });
+      if (isNew) {
+        this.schemas.push({ schemaId: prefix, ...schemaStats(snapshot.schema) });
       }
     }
     const documentId = this.id("document-v2", schemaId ?? "", body);
-    if (this.seenDocuments.has(documentId)) return;
-    this.seenDocuments.add(documentId);
+    const { prefix, isNew } = registerId(documentId, this.documentDigests);
+    if (!isNew) return;
     const stats = analyzeDocument(body, { schema: snapshot?.schema });
-    this.documents.push(documentRow(stats, documentId, schemaId ?? null));
+    this.documents.push(documentRow(stats, prefix, schemaId?.slice(0, publicIdLength) ?? null));
     stats.ops.forEach((op, index) => {
       const operationId = this.id("operation-v2", documentId, String(index));
-      this.operations.push(operationRow(op, documentId, operationId));
+      this.operations.push(operationRow(op, prefix, operationId));
     });
     return stats;
   }
