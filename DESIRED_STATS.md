@@ -14,6 +14,8 @@ Record the metric-definition version, whether documents are client operations or
 
 From valid, fully measured rows the WG can derive histograms, p50/p90/p95/p99, counts above any proposed limit, and counts of distinct schemas affected. A cutoff is inclusive. For a combination of limits, count operations failing any, only one, or a particular combination. If a contributor can share only aggregates, give eligible counts and counts above common cutoffs for both operations (documents for document limits) and schemas. Include joint failure counts for the agreed policy: separate histograms cannot recover overlap.
 
+For a depth limit of 12, the relevant value on each operation is `maxFieldDepth`: one field at depth 13 is enough to exceed the limit. The WG can compute percentiles across those maxima later. For cost questions, `fieldCountByListDepth` preserves how many field occurrences sit beneath each number of lists.
+
 ## Document statistics
 
 Lengths are UTF-8 bytes of the original source spelling. `{Token}`, `{Ignored}`, `{Comment}` and `{LineTerminator}` refer to the GraphQL lexical grammar. For example, one comment followed by CRLF contributes two occurrences of `{Ignored}`. A space inside a string belongs to the string token. [GraphQL specification, Source Text](https://spec.graphql.org/September2025/#sec-Source-Text)
@@ -30,6 +32,7 @@ Lengths are UTF-8 bytes of the original source spelling. `{Token}`, `{Ignored}`,
 - `numberOfLines` — Count line terminators throughout the source (CRLF counts once), plus one if the last line is unterminated. Empty source has zero lines.
 - `astNodeCount`, `maxAstDepth` — Number of GraphQL AST nodes, including Document and Name nodes, and longest parent-to-child path in edges. Document is at depth zero. Location metadata is excluded.
 - `queryOperationCount`, `mutationOperationCount`, `subscriptionOperationCount` — Operation definitions of each kind, including shorthand queries.
+- `maxOperationNameLength`, `maxFragmentNameLength` — Name lengths of named operation definitions and named fragment definitions, respectively. One observation per definition as written. Anonymous operations and fragment spread references contribute no observation. Both maxima are 0 when their population is empty.
 - `anonymousOperationCount` — Operation definitions without a name.
 - `namedFragmentCount`, `unusedFragmentCount` — Named fragment definitions, and the subset unreachable by spreads from any operation.
 - `validationErrorCount`, `validationErrorsTruncated` — Errors reported against the matching schema, excluding an error-limit sentinel, and whether validation stopped at that limit.
@@ -38,6 +41,7 @@ Lengths are UTF-8 bytes of the original source spelling. `{Token}`, `{Ignored}`,
 
 A **field occurrence** is one visit to a Field in the operation with named spreads expanded at every use. Include aliases, meta-fields, conditional selections and all type branches. A **sibling group** contains the fields immediately inside one selection set after looking through fragments, stopping at child fields. A response name is the alias if present, otherwise the field name.
 
+- `maxFieldNameLength`, `maxResponseKeyLength` — One UTF-8 byte length per expanded field occurrence. For the first use the underlying field name. For the second use the response name (alias when present, otherwise field name). For `nickname: displayName` the two lengths are 11 and 8. Compute both before merging.
 - `operationKind` — Query, mutation or subscription.
 - `fieldOccurrenceCount`, `writtenFieldCount` — Expanded field occurrences, and Fields as written in the operation and its distinct reachable fragment definitions, counting each definition once.
 - `maxFieldDepth`, `maxSelectionSetDepth` — Most fields or selection sets, respectively, on one expanded path. Root field and root set each start at 1. Entering a fragment adds a set but no field.
