@@ -3,8 +3,6 @@ import { schemaStats } from "./schemaStats.ts";
 import { analyzeDocument } from "./analyze.ts";
 import type { loadSchemaSnapshot } from "./load.ts";
 
-import { submissionKey } from "./localKey.ts";
-
 type Snapshot = ReturnType<typeof loadSchemaSnapshot>;
 
 // Fixed-width prefixes stay stable when the same document appears in another sample.
@@ -14,7 +12,7 @@ function registerId(digest: string, known: Map<string, string>) {
   const prefix = digest.slice(0, publicIdLength);
   const previous = known.get(prefix);
   if (previous !== undefined && previous !== digest) {
-    throw new Error("Public ID prefix collision. Use a different GRAPHQL_STATS_KEY and regenerate the submission.");
+    throw new Error("Public ID prefix collision. Use a different --id-key and regenerate the submission.");
   }
   known.set(prefix, digest);
   return { prefix, isNew: previous === undefined };
@@ -30,7 +28,7 @@ export class Submission {
   readonly documents: ReturnType<typeof documentRow>[] = [];
   readonly operations: ReturnType<typeof operationRow>[] = [];
 
-  constructor(key = submissionKey(), omitSensitive = false) {
+  constructor(key: string, omitSensitive = false) {
     this.key = key;
     this.omitSensitive = omitSensitive;
   }

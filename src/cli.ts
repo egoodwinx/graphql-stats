@@ -13,13 +13,13 @@ import { renderReport } from "./report.ts";
 const HELP = `graphql-query-stats — static metrics for GraphQL documents
 
 Usage:
-  graphql-query-stats <file-or-folder>... [--schema <path>]... [--out <dir>]
+  graphql-query-stats <file-or-folder>... --id-key <secret> [--schema <path>]... [--out <dir>]
   graphql-query-stats --query '<graphql string>' [--schema <path>]
   cat query.graphql | graphql-query-stats --stdin [--schema <path>]
 
 Inputs:   *.graphql / *.gql files (one document each) and *.json persisted-query
           manifests (Apollo {operations:[{id,body}]} or a flat {hash: query} map).
-Schema:   SDL file(s), a folder of *.graphqls, or an introspection result (.json).
+Schema:   One or more *.graphqls SDL files or folders containing them.
 
 Options:
   --schema <path>   Schema for list/self-referential depth, deprecations, validation. Repeatable.
@@ -27,6 +27,7 @@ Options:
                     folder or a parent folder. For corpora where every test folder has its own schema.
                     Falls back to --schema when nothing is found.
   --out <dir>       Output folder for folder runs (default: ./query-stats-out)
+  --id-key <secret>   Required for corpus runs. Reuse the same key for stable IDs.
   --omit-sensitive     Skip schema-shape metrics and literal page-size values.
   --source-kind <kind>  client, subgraph, mixed, unknown, or not-applicable.
   --sample-window <s>   Observation window for this submission.
@@ -66,6 +67,7 @@ async function main() {
     options: {
       schema: { type: "string", multiple: true },
       out: { type: "string", default: "query-stats-out" },
+      "id-key": { type: "string" },
       "omit-sensitive": { type: "boolean", default: false },
       "source-kind": { type: "string" },
       "sample-window": { type: "string" },
@@ -99,6 +101,8 @@ async function main() {
     return;
   }
 
+  const key = values["id-key"];
+  if (!key || !key.trim()) fail("Supply --id-key <secret> for a corpus run.");
   const context = await samplingContext(values);
   const { docs, warnings } = loadDocuments(positionals, schemaPaths);
   warnings.forEach((w) => console.error(`warning: ${w}`));
@@ -124,7 +128,7 @@ async function main() {
   };
 
   let withSchema = 0;
-  const submission = new Submission(undefined, values["omit-sensitive"]);
+  const submission = new Submission(key, values["omit-sensitive"]);
   const results = docs.flatMap((d) => {
     const s = schemaFor(d.file, d.root);
     const stats = submission.add(d.body, s);

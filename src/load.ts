@@ -1,10 +1,10 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { buildASTSchema, buildClientSchema, printSchema, parse, visit, Kind, type GraphQLSchema } from "graphql";
+import { buildASTSchema, parse, visit, Kind, type GraphQLSchema } from "graphql";
 
 const DOC_EXT = new Set([".graphql", ".gql"]);
 
-/** Load a schema from SDL file(s), a directory of SDL files, or an introspection JSON result. */
+/** Load a schema from one or more .graphqls SDL files or directories containing them. */
 export function loadSchema(paths: string[]): GraphQLSchema {
   return loadSchemaSnapshot(paths).schema;
 }
@@ -13,13 +13,8 @@ export function loadSchemaSnapshot(paths: string[]) {
   const files = paths.flatMap((p) =>
     statSync(p).isDirectory() ? walk(p).filter((f) => extname(f) === ".graphqls") : [p],
   );
-  if (files.length === 1 && extname(files[0]) === ".json") {
-    const json = JSON.parse(readFileSync(files[0], "utf8"));
-    const schema = buildClientSchema(json.data ?? json);
-    return { schema, source: printSchema(schema) };
-  }
   if (!files.length || files.some(file => extname(file) !== ".graphqls")) {
-    throw new Error("Schema SDL must use .graphqls files (or supply a single introspection .json file).");
+    throw new Error("Supply schema SDL in .graphqls files.");
   }
   const source = files.map((f) => readFileSync(f, "utf8")).join("\n");
   const sdl = parse(source);

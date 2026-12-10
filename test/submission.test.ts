@@ -21,9 +21,7 @@ test("public CLI dataset supports joint policies across schemas using only opaqu
   writeFileSync(join(roots[1], "malformed.graphql"), "{ %é");
   writeFileSync(join(roots[2], "same.graphql"), multi);
   const out = join(dir, "out");
-  const run = () => execFileSync(process.execPath, ["src/cli.ts", ...roots, "--nearest-schema", "--out", out, "--source-kind", "mixed", "--sample-window", "unknown", "--selection", "All fixtures"], {
-    env: {...process.env, GRAPHQL_STATS_KEY: "private-test-key"},
-  });
+  const run = () => execFileSync(process.execPath, ["src/cli.ts", "--id-key", "private-test-key", ...roots, "--nearest-schema", "--out", out, "--source-kind", "mixed", "--sample-window", "unknown", "--selection", "All fixtures"]);
   run();
   const read = (file: string) => readFileSync(join(out, file), "utf8");
   assert.deepEqual(readdirSync(join(out, "public")), ["public.json"]);
@@ -57,29 +55,35 @@ test("public CLI dataset supports joint policies across schemas using only opaqu
   assert.equal(read("public/public.json"), raw);
 });
 
-test("batch CLI requires context, reuses its local key, and can skip sensitive measurements", t => {
+test("batch CLI requires context, requires an explicit key, and can skip sensitive measurements", t => {
   const dir = mkdtempSync(join(tmpdir(), "graphql-stats-settings-"));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const schema = join(dir, "schema.graphqls");
   const file = join(dir, "query.gql");
   writeFileSync(schema, "type Query { users(first: Int): [ID] }");
   writeFileSync(file, "{ users(first: 37) }");
-  const env = {...process.env, GRAPHQL_STATS_KEY: "", XDG_CONFIG_HOME: join(dir, "config")};
+  const env = {...process.env, GRAPHQL_STATS_KEY: "ignored-legacy-key", XDG_CONFIG_HOME: join(dir, "config")};
   const run = (...flags: string[]) => execFileSync(process.execPath, ["src/cli.ts", file, "--schema", schema, "--out", dir, ...flags], {env, stdio: "pipe"});
-  assert.throws(() => run(), /Supply --source-kind/);
-  assert.throws(() => run("--source-kind", "invalid"), /Supply --source-kind/);
-  assert.throws(() => run("--source-kind", "client"), /Supply --sample-window/);
-  assert.throws(() => run("--source-kind", "client", "--sample-window", "unknown"), /Supply --selection/);
+  assert.throws(() => run(), /Supply --id-key/);
+  assert.throws(() => run("--id-key", ""), /Supply --id-key/);
+  const key = ["--id-key", "fixture-key"];
+  assert.throws(() => run(...key), /Supply --source-kind/);
+  assert.throws(() => run(...key, "--source-kind", "invalid"), /Supply --source-kind/);
+  assert.throws(() => run(...key, "--source-kind", "client"), /Supply --sample-window/);
+  assert.throws(() => run(...key, "--source-kind", "client", "--sample-window", "unknown"), /Supply --selection/);
   const flags = ["--source-kind", "client", "--sample-window", "not-applicable", "--selection", "fixtures"];
   const read = () => JSON.parse(readFileSync(join(dir, "public/public.json"), "utf8"));
-  run(...flags);
+  run(...key, ...flags);
   const full = read();
   assert.equal(full.operations[0].maxLiteralPageSize, 37);
-  run(...flags, "--omit-sensitive");
+  run(...key, ...flags, "--omit-sensitive");
   const reduced = read();
   assert.equal(reduced.sensitiveMetricsOmitted, true);
   assert.equal(reduced.operations[0].maxLiteralPageSize, null);
   assert.deepEqual(reduced.schemas, [{schemaId: full.schemas[0].schemaId}]);
   assert.equal(reduced.operations[0]._operationId, full.operations[0]._operationId);
   assert.equal(reduced.documents[0]._documentId, full.documents[0]._documentId);
+  run("--id-key", "another-key", ...flags);
+  assert.notEqual(read().schemas[0].schemaId, full.schemas[0].schemaId);
+  assert.ok(!readdirSync(dir).includes("config"));
 });

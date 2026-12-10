@@ -12,7 +12,7 @@ Its only runtime dependency is `graphql`. It needs Node 22.18 or later.
 npm install
 
 # A folder (recursive); prompts for sampling context in a terminal
-npm run stats -- ./queries --schema ./schema.graphqls --out ./out
+npm run stats -- --id-key "$MY_STATS_KEY" ./queries --schema ./schema.graphqls --out ./out
 
 # One document → JSON on stdout
 npm run stats -- --query 'query { me { id } }' --schema ./schema.graphqls
@@ -26,7 +26,7 @@ Or `npm run build`, then run `node dist/cli.js …` or the `graphql-query-stats`
 - `*.json`: persisted-query manifests, in either Apollo's format (`{"operations":[{"id","body"}]}`) or a flat
   `{"<hash>": "<query>"}` map (Relay, most APQ dumps). Any other JSON is skipped with a warning.
 
-**Schema** (`--schema`, can be repeated): a `*.graphqls` SDL file, a folder of `*.graphqls`, or an introspection result (`.json`).
+**Schema** (`--schema`, can be repeated): a `*.graphqls` SDL file or a folder containing such files. If you have an introspection result, convert it to SDL separately before running the collector.
 Unknown directives such as federation's `@key` are tolerated. A schema adds list depth, self-referential depth,
 deprecated field usage and validation. Without one, those metrics are left out.
 
@@ -37,7 +37,7 @@ If a schema crashes graphql-js 16 because an input field's default value refers 
 reloaded without those input-field defaults. Validation then uses the reconstructed schema.
 
 ```sh
-npm run stats -- ./graphql-conformance/corpus --nearest-schema --out ./out-conformance
+npm run stats -- --id-key "$MY_STATS_KEY" ./graphql-conformance/corpus --nearest-schema --out ./out-conformance
 ```
 
 **Options**: `--out <dir>` (default `query-stats-out`), `--buckets <n>` (target histogram buckets, default 20).
@@ -68,14 +68,14 @@ The CLI runs locally and uploads nothing. Inspect `public/public.json` before de
 **Sampling context.** Corpus runs prompt for missing values in a terminal. In a script, supply all three explicitly, for example:
 
 ```sh
-npm run stats -- ./queries --schema ./schema.graphqls --omit-sensitive \
+npm run stats -- --id-key "$MY_STATS_KEY" ./queries --schema ./schema.graphqls --omit-sensitive \
   --source-kind client --sample-window 2026-12-01/2026-12-07 \
   --selection 'Registered documents executed at least once'
 ```
 
 Source kinds are `client`, `subgraph`, `mixed`, `unknown` and `not-applicable`. The window and selection fields accept a description, `unknown` or `not-applicable`. Single-document inspection via `--query` or `--stdin` prints local diagnostics without prompting.
 
-**Stable IDs.** Set `GRAPHQL_STATS_KEY` to a private, stable organization-wide secret to reproduce IDs across machines. Otherwise the first submission creates a private key under `$XDG_CONFIG_HOME/graphql-query-stats/key` (default `~/.config/graphql-query-stats/key`) and subsequent runs reuse it. Stable keys allow anyone with two exports to link matching rows. Schema and document IDs use 16 hex characters of keyed HMAC-SHA-512 and collisions are checked within each submission. Shortening an unkeyed hash would still let others test candidate inputs. Within a window, deduplicate matching IDs before pooling overlapping runs under one key. Across independent keys, report distinct schemas per submission; identical schemas may appear in several submissions.
+**Stable IDs.** Pass a private key explicitly with `--id-key` for each corpus run. The examples use a shell variable named `MY_STATS_KEY` holding your chosen secret. Reuse the same value to reproduce IDs across runs and machines. Stable keys allow anyone with two exports to link matching rows. Schema and document IDs use 16 hex characters of keyed HMAC-SHA-512 and collisions are checked within each submission. Shortening an unkeyed hash would still let others test candidate inputs. Within a window, deduplicate matching IDs before pooling overlapping runs under one key. Across independent keys, report distinct schemas per submission; identical schemas may appear in several submissions.
 
 Join operations to documents by `_documentId`. For runtime-limit comparisons select `validationStatus === "valid"`. Expanded occurrence counts and maxima may be lower bounds when `expansionTruncated` is true. Use the list-depth profiles for paired-depth measurements only when expansion completed. Merged measurements have an independent `mergedMeasurementComplete` flag. Unknown merged measurements are null. The histogram report summarizes validated inputs; schemaless and invalid rows remain available in the public dataset. Pagination metrics use scalar Int arguments named `first` and `last`.
 

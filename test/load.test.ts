@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { introspectionFromSchema } from "graphql";
 import { loadDocuments, loadSchema, findNearestSchema } from "../src/load.ts";
 
 function withTmpDir(fn: (dir: string) => void) {
@@ -102,16 +101,11 @@ test("loadSchema builds a schema from SDL files", () => {
   });
 });
 
-test("loadSchema builds a schema from an introspection JSON result", () => {
+test("loadSchema requires SDL when given a JSON schema path", () => {
   withTmpDir((dir) => {
-    const sdlPath = join(dir, "schema.graphqls");
-    writeFileSync(sdlPath, "type Query { a: String }");
-    const schema = loadSchema([sdlPath]);
-    const introspection = introspectionFromSchema(schema);
-    const jsonPath = join(dir, "schema.json");
-    writeFileSync(jsonPath, JSON.stringify({ data: introspection }));
-    const rebuilt = loadSchema([jsonPath]);
-    assert.ok(rebuilt.getType("Query"));
+    const path = join(dir, "schema.json");
+    writeFileSync(path, JSON.stringify({ data: { __schema: {} } }));
+    assert.throws(() => loadSchema([path]), /Supply schema SDL in \.graphqls files/);
   });
 });
 
