@@ -2,6 +2,18 @@
 
 Which limits would existing operations exceed, on how many schemas, and how often would the same operation exceed several limits? Each metric below describes one document, one operation within a document, or one schema. Counts and count-based maxima are zero for an empty set unless stated otherwise. An unavailable measurement is null.
 
+## What numbers do we collect?
+
+The primary dataset is **one observed value for each applicable metric on each schema, document or operation**, before choosing histogram bins or limits. The two list-depth profiles retain one value per exact depth on the operation. For example, one operation might have `maxFieldDepth = 12` and `maxListFieldDepth = 1`; another might have 9 and 3. Keep those pairs intact.
+
+- **Schema:** one row per distinct schema snapshot, identified by a pseudonymous `schemaId`.
+- **Document:** one row per distinct source text per schema, with `documentId`, `schemaId` (null if unavailable) and `validationStatus` (valid, invalid, schemaless, parse failure or undetermined).
+- **Operation:** one row per included operation definition in that document, linked by `documentId` and identified by a document-scoped `operationId`. Each row carries equal weight, regardless of request frequency.
+
+Record the sample window and selection criterion once per submission (for example, documents executed at least once in the past week). Publish measurements and opaque IDs. Keep source text, names, diagnostic messages and request frequencies private. Flag any metric that is only a lower bound.
+
+From valid, fully measured rows the WG can derive histograms, p50/p90/p95/p99, counts above any proposed limit, and counts of distinct schemas affected. A cutoff is inclusive. For a combination of limits, count operations failing any, only one, or a particular combination. If a contributor can share only aggregates, give eligible counts and counts above common cutoffs for both operations (documents for document limits) and schemas. Include joint failure counts for the agreed policy: separate histograms cannot recover overlap.
+
 ## Document statistics
 
 Lengths are UTF-8 bytes of the original source spelling. `{Token}`, `{Ignored}`, `{Comment}` and `{LineTerminator}` refer to the GraphQL lexical grammar. For example, one comment followed by CRLF contributes two occurrences of `{Ignored}`. A space inside a string belongs to the string token. [GraphQL specification, Source Text](https://spec.graphql.org/September2025/#sec-Source-Text)
@@ -12,6 +24,8 @@ Lengths are UTF-8 bytes of the original source spelling. `{Token}`, `{Ignored}`,
 - `ignoredByteLength` — Sum of the lengths of all `{Ignored}` occurrences.
 - `ignoredTokenFraction` — `ignoredTokenCount / (lexicalTokenCount + ignoredTokenCount)`; null for empty source.
 - `maxLexicalTokenLength`, `maxCommentLength` — Greatest length of one `{Token}` or one `{Comment}`, respectively. `maxCommentLength` is 0 when the document contains no comments.
+- `commentCount` — Number of `{Comment}` occurrences.
+- `writtenSpreadCount`, `writtenDirectiveCount` — Named spread sites and directive applications as written anywhere in the document, counting each AST node once.
 - `numberOfLines` — Count line terminators throughout the source (CRLF counts once), plus one if the last line is unterminated. Empty source has zero lines.
 - `astNodeCount`, `maxAstDepth` — Number of GraphQL AST nodes, including Document and Name nodes, and longest parent-to-child path in edges. Document is at depth zero. Location metadata is excluded.
 - `queryOperationCount`, `mutationOperationCount`, `subscriptionOperationCount` — Operation definitions of each kind, including shorthand queries.
@@ -36,14 +50,18 @@ A **field occurrence** is one visit to a Field in the operation with named sprea
 - `variableDefinitionCount`, `variableUseCount` — Variable definitions on the operation, and variable references in expanded argument values, including nested values.
 - `maxInputListLength`, `maxInputObjectWidth`, `maxInputValueDepth` — Over argument values and variable defaults: most immediate elements in one list, most immediate fields in one object, and most list/object containers on one value path.
 - `directiveApplicationCount`, `maxDirectivesPerNode` — Total directive applications and most on one AST node. Include directives on the operation and its variable definitions once, and on selections and reached fragment definitions at each visit.
+- `maxSameDirectivePerNode` — Most applications of a single directive name on one AST node.
+- `inlineFragmentCount`, `deferSiteCount`, `streamSiteCount` — Expanded visits to inline fragments and to applications of `@defer` and `@stream`, respectively, irrespective of conditions.
 - `conditionalSelectionCount`, `conditionVariableCount` — Expanded selections bearing either or both of `@skip` and `@include`, and distinct variable names in their `if` arguments.
 - `maxIntrospectionFieldDepth`, `maxIntrospectionSiblingWidth` — Field depth and sibling width restricted to branches whose root field is `__type` or `__schema`, including that root field.
+- `schemaIntrospectionRootCount`, `typeIntrospectionRootCount` — Root field occurrences selecting `__schema` and `__type`, respectively, regardless of alias. Compare their sum with `rootFieldOccurrenceCount` to distinguish pure, mixed and ordinary operations.
 - `typenameFieldCount` — Occurrences of the underlying field `__typename`, including aliased uses.
 
 ## Operation statistics requiring a schema
 
 **List depth** counts list-returning fields. A field itself belongs to the bucket for the number of list-returning **ancestors** it has. Its children move one bucket deeper if it returns a list. For `{ teams { captain { name } players { id } } }`, with lists at `teams` and `players`, buckets 0, 1 and 2 contain 1, 3 and 1 fields respectively.
 
+- `maxCumulativeListWrappers` — Largest sum of List wrappers in field return types along one selected path, including its leaf. One field returning `[[Int]]` contributes two.
 - `maxListFieldDepth` — Most list-returning fields on one path, including the final field even if it has no selection set.
 - `fieldCountByListDepth` — At each exact list depth, total field occurrences across the operation in that bucket.
 - `maxSelectionSetDepthByListDepth` — At each exact list depth, greatest absolute depth of a selection set entered after crossing that many list fields. Null if none.
@@ -65,5 +83,3 @@ Count definitions after applying extensions. Exclude introspection types and imp
 - `maxOutputFieldsPerType`, `maxArgumentDefinitionsPerField` — Most output fields on one object or interface, and most argument definitions on one output field.
 - `maxUnionMemberCount`, `maxInterfacePossibleTypeCount` — Most members of one union, and most concrete object types implementing one interface (including indirect implementations).
 - `maxReturnTypeListDepth` — Most List wrappers on one output field’s declared return type, ignoring Non-Null. `[[Int!]!]!` contributes 2 here and one list-returning field to an operation path.
-
-For comparisons, count each distinct document once per schema and each operation once within its document. Keep metrics together under pseudonymous schema, document and operation IDs so joint distributions and rule overlaps remain measurable. Use schema-valid documents for runtime limits. Keep invalid, schemaless and unparsable groups distinct, and distinguish partial counts (lower bounds) from exact values.
