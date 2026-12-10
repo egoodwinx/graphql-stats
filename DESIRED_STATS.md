@@ -1,198 +1,69 @@
-# Choosing GraphQL Golden Path defaults from production operations
-
-The Golden Path addresses maintainers setting defaults across the stack. Its current practices cover trusted documents, operation cost controls, pagination limits, cursor pagination, query componentization, batched execution, error hardening, versioning and more.
-
-For each proposed default, we want to answer “How many existing operations would need an exception and across how many schemas?” The proposed study measures how often a default would require an override among the distinct operations already in use. Its static measurements can inform cost models. The metric definitions below are proposals for this study.
-
-## Which documents count?
-
-Any organization using GraphQL can contribute one or more schemas. Each schema is a separate unit of analysis, including when one organization operates several. Organizations with access to many schemas, such as platform vendors, can choose a representative sample of whatever size they are comfortable sharing. A brief description of how the schemas were chosen helps the WG interpret the results.
-
-For each schema, collect distinct static executable documents. One suggested sample is all documents executed at least once in the preceding seven days. Apply that filter locally and report how you selected documents and the number included. Each eligible document counts once per schema[^1], however often it ran. Keep legitimate outliers.
-
-[^1]: Where a schema is identified by its canonical SDL.
-
-**First measurement: document bytes before parsing.** For every available GraphQL source string, record `bytes`, its exact length when encoded as UTF-8. Measure once per document before lexing, parsing, trimming or reprinting. Include comments, whitespace, line endings and any byte-order mark present in the string. For a JSON manifest or request, measure the decoded GraphQL string; JSON escaping, variables and the surrounding envelope have separate sizes. In JavaScript, use `Buffer.byteLength(source, "utf8")`. A non-ASCII character can occupy several bytes.
-
-A server can enforce an inclusive document byte limit before invoking the parser. To choose that limit, publish the distribution of `bytes` among valid documents and count the documents and schemas above each candidate cutoff. Retain the same measurement in the invalid, schemaless and parse-failure groups. The offline study can still parse larger documents to establish their validity and measure other rules.
-
-Assign each document one validation status. Record how far the *measurement* completed separately. For example, a valid document can still exceed the analyzer’s fragment expansion budget.
-
-| Status | Meaning and use |
-| --- | --- |
-| Valid | The document passes GraphQL validation against the matching schema according to the GraphQL specification. |
-| Invalid | The document parses and the validator reports an error against the matching schema. Keep it in the validation-error study, including when the error is in another operation in the document. |
-| Schemaless | The document parses but the matching schema is unavailable. Publish document-only measurements under this label. |
-| Parse failure | Parsing failed. Report separately from validation errors. |
-
-If validation stops early after a genuine validation error, validity is already known: invalid. If it stops before finding an error, record the reason and leave validity undetermined. Include the validator version and rule set so readers can interpret the results.
-
-**Offline analysis budgets.** Run the study independently of any candidate server limits. A document that exceeds a proposed depth limit or takes 10 ms to validate still belongs in the sample. Allow ordinary analyses to finish. Use configurable per-document resource limits for unusually expensive work, continue with the next document if one is reached, and report the stage, configured limit and which measurements completed. A partial count or maximum that can only increase is a lower bound. A ratio, a paired measurement whose qualifying depth can change, or an uncomputed value is unknown. Keep the exact, lower-bound and unknown counts visible when estimating the impact of a cutoff.
-
-**Validation-error limits.** A sample of successfully executed documents misses submissions rejected during validation. An organization with a separate collection of invalid submissions can report its source, dates, and the number of validation errors per distinct document. Record the validator’s error limit and whether it stopped at that limit. Exclude a final “too many errors” message from the error count. If validation stopped after 50 errors, record “at least 50.” That observation can help evaluate a limit of 20, but leaves the impact of a limit of 100 unknown.
-
-**Documents, operations and fragments.** Count identical document bytes once per schema and window. For example, a document defining two queries that both spread the same fragment contributes one document row and, if both queries are included, two operation rows. The fragment contributes to the byte count once and to each query’s shape wherever that query spreads it. Within each distinct document, count each included operation definition once. If the same operation appears in two different submitted documents, it contributes one row in each. State whether you included all operations in a multi-operation document or only those known to have executed. Source length and lexical counts apply to the whole document. For operation metrics start at the selected operation and follow its fragment spreads. A fragment-only file has no operation row of its own. If the source uses imports, resolve them as the project’s build does before measuring the operation. Label measurements from authored source, build output and submitted text so a printed or reformatted copy cannot be mistaken for the original wire bytes.
-
-**Impact of a proposed limit.** A value equal to the limit passes. For each metric report how many eligible observations exceed the limit and how many distinct schemas have at least one such observation. A schema is eligible when it has at least one eligible observation for that metric. For example:
-
-| Cohort | Metric | Inclusive limit | Eligible operations | Operations above limit | Eligible schemas | Schemas with any operation above limit |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Valid | Maximum field depth | 12 | 60,000 | 120 | 40 | 3 |
-
-Here 0.2% of distinct operations exceed depth 12, spread across 3 of 40 schemas. Optionally publish a histogram showing how many schemas fall into each range of percentages (for example, 0%, over 0% through 1%, or over 1%) so each eligible schema carries equal weight.
-
-- **Thresholds and percentiles.** For aggregate-only submissions agree on histogram ranges or report counts above the same candidate limits. For integer metrics, a histogram of per-schema maxima gives the number of affected schemas at each supported cutoff, alongside the ordinary per-operation histogram. Include zero-valued observations and the number measured. State how percentiles are calculated. For example, nearest-rank p95 is the value at position ceil(0.95 × N) among N observations sorted from smallest to largest, counting from position 1. Count combined policy failures locally so operations failing multiple rules count once. A standalone fragment can contribute to a separate fragment distribution.
-
-## Public measurement rows
-
-Prefer a versioned export of numeric measurements before bucketing or applying any proposed limits. The WG can use the same rows to examine distributions within and across schemas, try new thresholds, and compare candidate cost models. Contributors sharing aggregates can use the histogram and policy summaries described here.
-
-| Table | What one row represents and what it contains |
-| --- | --- |
-| Schemas | One row per distinct schema ID in the submission, with the SDL-derived measurements below. |
-| Documents | One row per distinct submitted document per schema in the window. Include schema and document IDs, pre-parse UTF-8 source length (`bytes`), validation status, lexical counts, definition counts, number of validation errors and whether validation stopped early. Record the eligibility window and metric version in submission metadata. |
-| Operations | One row per selectable operation in that document. Join by document ID within the submission and window. Include its keyed operation ID, its kind (query, mutation or subscription), its numeric metrics and an indication of any incomplete measurements. Missing typed measurements are null. Apply the valid-document filter for runtime-limit analysis. |
-| List-depth profile | For each fully analyzed typed operation, one row per observed list-field depth, keyed to its operation row. Include field-occurrence count at that depth and maximum absolute selection-set depth at that depth (nullable). JSON can nest this profile on the operation. |
-
-### Schema, document and operation identifiers
-
-Use HMAC-SHA-512 keyed with a secret held by the contributing organization. Define `frame(x)` as the unsigned 64-bit big-endian byte length of x followed by x. Use UTF-8 for the literal labels, SDL and document, concatenate with `||`, and encode each digest as lowercase hex.
-
-```text
-schemaId   = HMAC-SHA-512(key, frame("schema-v1")   || frame(SDL))
-documentId = HMAC-SHA-512(key, frame("document-v1") || frame(SDL) || frame(document))
-operationId = HMAC-SHA-512(key, frame("operation-v1") || frame(documentId) || frame(selector))
-```
-
-Use the lowercase hex document ID as UTF-8 in the operation ID. For a uniquely named operation the selector is `name:` followed by the exact GraphQL name. For a lone anonymous operation use `anonymous`. For any remaining definition (a duplicate name or an anonymous operation alongside another operation), use `index:` followed by its zero-based position among operation definitions in decimal. Selectors stay local. The document ID already binds the SDL and exact document bytes, so copying an operation into a different document gives it a different operation ID.
-
-Use the exact SDL snapshot against which the document was validated and the exact submitted document bytes. If the schema is split across files, use a reproducible file order and separator when assembling its SDL, and describe both. For introspection-derived SDL record the printer and version. Under the same key, identical SDL shares one schema row across deployments. A change in SDL, even just formatting, creates a new snapshot and new scoped document IDs. IDs derived with independent keys cannot be matched across organizations by ID alone. Keep a key stable over the period in which joins are intended. For a schemaless document set schemaId to null and use a separate label, `frame("schemaless-document-v1") || frame(document)`, as the keyed input. Count these rows in the schemaless group and exclude them when calculating the percentage of schemas affected.
-
-These public rows disclose corpus sizes, the grouping by schema, and potentially distinctive numeric shapes. Describe them as pseudonymous. Export a defined list of metric columns, keeping operation names, paths, schema coordinates, query and error text, literal payloads and request frequencies local. Contributors can share aggregate counts or wider histogram ranges for groups whose detailed measurements could identify them.
-
-### Depth on the same path
-
-Two operation-wide maxima can come from different branches. For each visited selection set, record its absolute selection-set depth S and the number L of list-returning fields crossed to enter it. The operation's root selection set has S = 1 and L = 0. Each nested field selection set and expanded fragment selection set adds one to S. Crossing a field of type [[Item!]!]! adds one to L because it is one list-returning field. It adds two to the separate count of list wrappers.
-
-Let M be the maximum list-field depth reached by any field, counting the field itself if it returns a list. Export M and the maximum S among selection sets with L = M. Take the maximum across all tied branches and all descendants still at M. Use null for the paired statistic if M = 0 or no selection set exists at M (for example, the deepest list contains scalars). With no usable schema or an incomplete traversal, leave the paired statistic unknown. A deeper list found later could change which selection sets qualify. The largest list depth seen so far is still a lower bound on M.
-
-For example, an operation with a non-list branch reaching selection-set depth 20 and a branch reaching depth 15 beneath three list-returning fields reports overall selection-set depth 20 and **max list-field depth 3 with selection-set depth 15**. Reporting (3, 20) as a same-path observation would attribute depth to the wrong branch. Field depth is a separate column, so operations with (field depth 12, list depth 1) and (field depth 9, list depth 3) remain distinguishable.
-
-For cost exploration, count expanded field occurrences by L on entry to each field, before crossing its own return type. Under an illustrative uniform list length k, a field beneath three list fields contributes k³ occurrences to a simple estimate. A sibling outside those lists contributes one. The whole-operation estimate is the sum, over depths L, of the field-occurrence count at L multiplied by k raised to L. This example assumes one list wrapper per list field. The profile lets the WG vary k after collection. This is a structural estimate with explicit assumptions about cardinality, merging and conditional execution; actual execution cost requires other evidence.
-
-## Which rules fail together?
-
-Evaluate each candidate policy (a versioned set of rules, cutoffs and counting conventions) against the same eligible population. On each operation, record locally the set of rules it exceeds. Include the empty set for operations that pass every rule. For operation-level policy impact, a document-wide failure applies to every selectable operation in that submitted document. A separate document-level report can count the document once. Report the unit (document or operation), the number fully evaluated and the number with missing or incomplete measurements. Keep unknown outcomes separate from passes.
-
-Suppose 10,000 distinct valid operations are scored on depth, breadth and aliases. In each scenario exactly 20 operations exceed each individual limit:
-
-| Illustrative population | Pass all three | Fail exactly one | Fail exactly two | Fail all three | Fail any |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Same 20 exceed every limit | 9,980 | 0 | 0 | 20 | 20 (0.2%) |
-| A different 20 exceed each limit | 9,940 | 60 | 0 | 0 | 60 (0.6%) |
-
-In the first population, relaxing depth alone admits zero additional operations. In the second, it admits up to 20, depending on the new cutoff. This measures the compatibility benefit of a change. Rules that reject the same legitimate operations can still protect against different kinds of expensive requests.
-
-For each policy, contributors can derive the following public aggregates locally:
-
-- Count operations failing exactly 0, 1, 2, … rules. This gives the pass-all and fail-any rates and shows whether failures cluster in a few operations.
-- For each rule, count operations failing **only that rule**. This is exactly how many would newly pass if that rule were removed. To assess a higher cutoff, rescore at the proposed value and count newly passing operations.
-- For each pair of rules, count operations failing both, including those that also fail other rules. Where disclosure permits, share counts by exact failed-rule combination. Pair counts alone cannot reconstruct three-way and higher overlaps. Coarsen or suppress rare combinations and check what could be inferred by subtraction from published totals.
-- Count distinct schemas with any failing operation under the whole policy. For a policy change, also count schemas whose last failing operation now passes. Group the operation rows by schema ID to measure overlap at the schema level.
-
-The policy version makes these counts comparable across submissions. To explore patterns before settling on cutoffs, contributors can also publish coarse two-dimensional histograms for selected metric pairs, such as field depth × list depth and alias count × sibling breadth. These show whether large values usually occur together across a range of cutoffs. The WG can recalculate joint counts for revised policies from public measurement rows. For aggregate-only submissions, the contributor can recalculate locally.
-
-## Measurements from executable documents alone
-
-Unless indicated, compute one maximum or total per selected operation. “As written” counts a node once where it appears in the document. “Expanded” counts selections in a named fragment each time a spread reaches it. A response name is a field’s alias if present, otherwise its field name. Siblings are selections in the same selection set. A field selected 100 times must not contribute 100 operations to a rejection rate.
-
-| Rule or decision | Measurement |
-| --- | --- |
-| Bound parsing and validation input | Original UTF-8 bytes, tokens including/excluding comments (exclude start/end sentinels), AST nodes, operations, fragments and total definitions per document. For this study count each space, tab, comma, byte-order mark, line terminator (CRLF counts once) and whole comment as one ignored item. Count each lexical token once. A comment and its following line terminator are separate ignored items. For each document compute ignored items / (ignored items + lexical tokens) and summarize those shares; a pooled share weights longer documents more heavily. Measure selection-set nesting, variable type-wrapper nesting and input-literal nesting separately. Distinguish document text from HTTP body size. |
-| Bound depth and breadth | Maximum field path length including the leaf (root field = 1), and maximum nested selection-set depth (operation set = 1). Record literal source nesting and spread-expanded nesting separately. Count root fields, widest sibling set, total field occurrences and distinct response names at each level. Inline fragments/spreads add no field edge. Count query, mutation and subscription roots separately. |
-| Limit aliases and repeated work | Count alias occurrences, maximum aliases in one sibling set, maximum distinct response names for one underlying sibling field and number of distinct written argument sets on that sibling field (for example, two aliases selecting the same field with different argument values). Keep raw and expanded counts. Repeated spread occurrences, duplicate selections of one response name and separately aliased calls have different effects. |
-| Bound arguments, variables and input shape | Total arguments and max per field/directive, variable definitions and uses, unused variables, defaults, literal vs variable use, maximum literal list length, input-object width, value depth, literal bytes and node count. Distinguish a variable supplying an entire argument, a literal containing no variables, and a list or input object containing variables, such as filter: {owner: $id}. Actual variable payloads and coerced sizes require request data. |
-| Limit directives and conditional paths | Total applications, max on one AST node, max repetitions of the same directive on one node, counts of skip/include, distinct controlling variables and nested conditions. For incremental delivery candidates count defer/stream sites, nesting and literal/variable initial counts. Count fields selected unconditionally and fields that could be selected when variable values are unknown. Actual branches, events and patches require runtime evidence. |
-| Control fragment expansion and encourage composition | Per document count definitions, spreads and unreachable fragments. Per operation count distinct reachable definitions, expanded spread occurrences, longest chain of named spreads and most spreads written in any one reachable definition. Count fields written in the operation and those reached through spreads. Divide the expanded field count by the fields written in the operation and its distinct reachable fragments, counting each definition once in the denominator. Across a source corpus count operations using each fragment. Detect missing definitions/cycles and bound analysis work, marking any count cut short as incomplete. Built documents may have fragments flattened or injected. |
-| Preserve introspection tooling | Classify operations as ordinary, schema introspection only, or mixed using root __schema/__type even through fragments and aliases. Count __typename separately. Measure the same depth, width, alias and expansion distributions for introspection branches and for application branches, plus repeated ofType depth. For the introspection classification, inspect the root selections after following fragments. A root __typename alone leaves an operation in the ordinary group. Check locally which known tooling operations a proposed limit would reject. |
-| Encourage identifiable operations (candidate) | Count anonymous operations and documents defining more than one operation, name collisions across distinct operations and matches to a configured qualified-name convention. Scope collisions to a graph and deployment. Measuring whether a client and server can identify the same operation in their traces requires metadata from both. |
-
-A document-only response-name count is a syntactic approximation. Record raw selected occurrences for validation, even if the fields would merge. For expanded counts, reuse counts for repeated fragments or stop at a stated limit and mark the result as a lower bound. Exact expansion by materializing every path is unnecessary.
-
-## Measurements from the schema alone
-
-Count the assembled schema after applying type extensions. Include root types, omit introspection types and implicit meta-fields, and count each definition once at its declared coordinate. Keep all names, SDL and the identifier key private. Record the GraphQL specification or library version used to classify built-ins.
-
-| Measurement per schema | Counting convention |
-| --- | --- |
-| Named types | Count objects, interfaces, unions, enums, scalars and input objects separately. The six counts sum to total named types. Count custom scalars and specified scalars separately within the scalar count. Include specified scalars explicitly declared or referenced by the application schema, excluding scalars present solely through built-in directives or introspection. List and non-null wrappers are measured separately. |
-| Output fields | Count field definitions on objects and interfaces, including each interface declaration and its corresponding object declarations. Report totals and maximum fields on one type, with separate object/interface breakdowns. Include query, mutation and subscription root field counts and whether each root operation type exists. |
-| Arguments | Count argument definitions on output fields, maximum arguments on one output field, and fields with zero arguments. Count arguments on directive definitions separately. |
-| Input objects and enums | Total and maximum input fields per input object, plus total and maximum enum values per enum. Keep input field counts separate from output fields. |
-| Abstract types | Total and maximum members per union and possible concrete object types per interface. These supply context for operation-level type branching. |
-| Directives | Count distinct custom directive definitions and the repeatable subset. Classify specified directives using the recorded spec version. Keep usage counts separate from definition counts. |
-| Lists | Count list-returning output fields and export `maxReturnTypeListDepth` per schema. For each object or interface field count the List wrappers in its declared return type, ignoring Non-Null. For example, `Int!` gives 0, `[Int!]!` gives 1 and `[[Int!]!]!` gives 2. Take the maximum across all output fields, including fields absent from the document collection. Input and argument types do not enter this metric. |
-
-To test how common nested lists are, report schema counts and percentages for each exact observed `maxReturnTypeListDepth`, including 0, 1, 2, 3 and higher values. Use one vote per schema with a measured maximum. Report how many schemas were eligible even if none reached 3. A zero count then describes this particular sample.
-
-A count of an absent kind is zero. A maximum over an empty population is null. Compute schema-size distributions from schema rows so a schema with thousands of operations contributes once. Join operations to those rows to ask, for example, whether wide selection sets tend to occur on schemas with wide object types.
-
-## Measurements requiring executable documents and matching schema SDL
-
-| Rule or decision | Measurement and interpretation |
-| --- | --- |
-| Bound list depth | Follow the declared field types. Report max list-returning fields on a path and max cumulative list wrappers separately (a single matrix field can contribute two wrappers). Ignore non-null wrappers. Include leaf lists. Split introspection, connections and ordinary fields. |
-| Bound self-reference with coordinate overrides | On each selected path count occurrences of the same parent-type.field coordinate, ignoring aliases, and repetitions beyond the first. Retain per-operation maximum and local per-coordinate distributions. Also count repeated named output types to detect indirect cycles involving different fields. Use the declared parent type at the selection site, including a fragment’s type condition. For example, Node.id selected on an interface and User.id selected inside a fragment on User are separate coordinates. Compare ancestors on the same path and start a fresh path count for each sibling using only its shared ancestors. Schema cycles alone do not indicate selection. |
-| Bound effective execution breadth and type explosion | Group fields by response name for each possible concrete parent type, following reachable fragments and recursively combining the subselections of fields in the same group. Use possible concrete types and intersect type conditions at each level. Measure worst feasible concrete-branch breadth/field total, possible-type count and the number of abstract-type selections along one path. For example, at a union count response names for each possible concrete object, then take the largest count. Treat variable directives as unknown and label the bound. Keep pre-merge validation counts alongside it. |
-| Enforce bounded pagination and encourage cursors | Identify paginated fields from the schema or a mapping supplied locally. Among selections of these fields count uses of first, last, both or neither, including omitted arguments with SDL defaults. Record literal page sizes, uses of variables, nested paginated selections and uses of offset pagination. On cursor connections count selections of pageInfo, edges and node. Measure the largest statically known page size per operation. Flag operations with variable or otherwise unknown page sizes even if another page size is known. Effective variable values, private resolver defaults, actual list lengths and whether the server reduced the requested page size require additional data. |
-| Bound operation complexity and estimated response size | Describe the versioned cost model, weighting convention, abstract-branch policy, list multipliers and missing-bound assumptions. Measure scores and estimated object/field counts under explicit alternative page caps. Keep unknown or unbounded cases visible. SDL supports structural estimates. Custom cost metadata and runtime traces calibrate weights, bytes and time. |
-| Validate and evolve schemas | In the invalid group count documents that trigger each validation rule. In the valid group count operations using deprecated fields, arguments, input fields or enum values written as literals. Publish numeric counts of distinct affected coordinates. For mutation fields, count those accepting a single input object and those returning a payload object. Where a payload exposes domain errors as typed fields, count operations selecting them. Schema history and client activity establish removal impact and time to migration. |
-| Support normalized caching and refetch (candidate) | Among eligible object selections measure key and typename coverage, abstract type refinement, and use/availability of lookup fields. Use locally configured key fields and lookup conventions when the SDL leaves them ambiguous. For a composite key count a selection as covering the key only when it supplies every required field. Compare author and compiled documents if available. Actual cache behavior needs client evidence. |
-
-## Resource use at parse, validation and execution time
-
-Evaluate proposed limits at the stage where a server would apply them. For example, the parser reads the whole submitted document, validation considers definitions and their relationships, and execution starts from one selected operation. The measurements below characterize legitimate workloads, with a separately labeled sample for invalid documents. The security guidance identifies depth, breadth and list sizes as complementary demand controls. Historical field-merging issues also motivate measuring work that occurs before execution. [GraphQL security guidance](https://graphql.org/learn/security/) · [GraphQL.js field-merging fix](https://github.com/graphql/graphql-js/releases/tag/v16.8.1)
-
-| Stage and resource concern | What to retain for the study |
-| --- | --- |
-| Lexing and parsing time, memory and stack depth | Per document keep source bytes, lexical tokens, ignored bytes, AST node count and maximum literal, selection-set and type-wrapper nesting as written. Add maximum UTF-8 byte length of a single lexical token and of a single comment. These distinguish a few large lexical items from many small ones. Keep original byte length even on parse failure when the text is available. An interrupted parser yields unknown AST measurements. |
-| Validation of shared fragments and variables | Per document count fragment definitions, written spread sites and distinct directed edges between definitions (an operation or fragment spreading a named fragment). Record the maximum reachable fragment count per operation and the sum of those counts across operations. Together with written variable uses, spread-chain length and expanded field occurrences these distinguish a large document from a small shared fragment graph referenced repeatedly. Flag invalid cycles or missing definitions. |
-| Validation of overlapping fields | Before merging fields, measure the largest number of field occurrences sharing one response name at one response position. Look through inline and named fragments and combine subselections of repeated parent fields. For this static measure consider each reachable AST field node once per position, including selections on alternative types; record the maximum per operation. A large group can yield a single response field while still requiring compatibility checks. This count is a proxy for merge-validation work; the actual comparisons depend on type conditions and the implementation’s reuse of earlier results. |
-| Validation diagnostics | In the invalid sample keep error counts, rule categories and whether error reporting stopped early. Where a validator offers spelling suggestions, optionally count diagnostics with suggestions and total diagnostic bytes for a documented configuration. Export only numbers. This helps distinguish many small errors from expensive or verbose diagnostics. |
-| Execution fan-out and response construction | For valid operations keep merged breadth, alias counts, distinct root mutation fields, repeated coordinates, typed list-depth profiles, page-size information and separate introspection branch measurements. Combine these on the operation row. A wide operation over scalar fields and a narrower one traversing several lists can require very different amounts of work. |
-| Input coercion, transport and ongoing execution | A static document exposes literal input shapes, variable definitions, operation kind and incremental delivery sites. Actual variable payload sizes, HTTP batch size, concurrent requests, backend calls, response bytes and subscription event rates or lifetimes require other evidence. Report those boundaries explicitly when interpreting the static results. |
-
-## Questions outside the static-corpus collection
-
-The following Golden Path practices also depend on client code, server configuration or execution traces. The evidence in this table belongs to a separate study. The public static-document export contains none of these traces or request frequencies.
-
-| Default | Evidence needed to choose or evaluate it |
-| --- | --- |
-| Trusted registration/signing plus build-time lint; open-server admission controls | Inspect which documents the deployment allows, whether an unknown document ID can be retried by sending query text, and how often developers override lint rules. An ID can refer to a document first submitted by an arbitrary client. Establishing trust requires knowing who could register it. Capture validation duration, errors before truncation, timeout and memory distributions to choose error/work budgets. |
-| Batch execution by default | List nesting identifies candidate workloads. Use request traces for parent item counts, backend calls per coordinate, batch sizes, deduplication/cache hits and latency to identify N+1 and evaluate executor defaults. |
-| Colocation, fragment isolation/masking and usage lint | Use component source and compiler or lint results to count components that read fields outside their own fragment, declare fields they never read, or omit a fragment required by a child component. Record the number of components checked and how often the rule was overridden. Fragments in a request alone cannot establish ownership or use. |
-| Error hardening and modeled domain errors | Inspect error classes, masked vs exposed details and typed mutation outcomes using server configuration and redacted response telemetry. Report rates by error class and client compatibility. |
-| Runtime bounds and observability | Measure variable bytes and coerced input cardinality, actual response bytes/items, parse/validate/execute latency, cancellations, subscription lifetimes/events and incremental patch counts. Relate these to static buckets and existing enforcement. For tracing measure operation-ID coverage and cross-service correlation. |
-| Versioning, caching and client tooling | Use build and registration history to track how long active client versions depend on deprecated fields. Use client measurements to evaluate cache hits and refetches, and compiler diagnostics to assess code generation. For WG ideas such as client-only directives and mock generation, measure compiler support and build failures in source projects. |
-
-For a first collection, prioritize document size/tokens, field and selection-set depth, widest set, aliases, arguments/directives/variables, fragment expansion, introspection and typed list/coordinate depth. Their exact distributions support many candidate defaults in a single pass. A second collection with typed pagination and cost assumptions can then test which additional operations would be affected by pagination limits or by a specified cost model.
-
-## Review of graphql-query-stats at 4d3bc4b
-
-**Ready for exploratory analysis of one curated corpus. A multi-schema run cannot yet answer the WG's schema-impact question.** The following findings concern the current CLI, library and exported artifacts. The production prevalence of each pattern is still unknown.
-
-1. **Schema boundaries disappear on input.** The loader treats each file/manifest entry as a document, and the CLI pools every operation from all input roots with weight one. Duplicate deployments count again. Separate roots containing `client.graphql` both produce the same file ID, so even the document-to-operation CSV join can be ambiguous. In a two-root CLI run, two different documents both produced `client.graphql,Q,query`. Carry schema and document IDs through aggregation. The CLI can load a matching schema yet exports neither a schema row nor its structural counts. One run per schema with external bookkeeping is a workable interim approach for distinct-operation rates after deduplicating the corpus. [Input identity](src/load.ts#L68) · [CLI aggregation](src/cli.ts#L104)
-2. **Invalid and incomplete measurements enter the percentiles.** A run containing one valid and one schema-invalid operation reported one validation failure and two observations of field depth. The document CSV has validation error counts, but the summary has no error-count histogram or indication that the validator capped an error count. The same aggregation includes partial expanded counts when the traversal budget is reached. `schemaUsed` means at least one document had a schema. An unresolved spread without SDL is silently skipped, and a fragment-only file has no operation from which its fragments can be reached. Export the document’s validation status and flag unresolved fragment spreads or measurements cut short by the traversal budget. A partial value above a cutoff can establish failure; a partial value below it cannot establish a pass. Also report how many manifest entries were skipped, how many documents had a matching schema and how often a fallback schema was used. [Validation and reachability](src/analyze.ts#L142) · [Aggregation](src/aggregate.ts#L117) · [Manifest loading](src/load.ts)
-3. **Reported merged breadth can err in either direction.** In a schema-valid query, `{ viewer { id } viewer { name } }` reported maximum merged breadth 1. The merged viewer selection contains two response keys. Conversely, `{ animal { ... on Cat { fur } ... on Dog { bark } } }` reported 2, though each possible animal returns only one of those fields. Alias maxima inherit the same grouping issue. Preserve a syntactic breadth metric and compute execution-shaped breadth by grouping response keys recursively and handling type conditions. The existing expanded field total measures occurrences irrespective of merging and conditional directives. [Traversal and grouping](src/analyze.ts#L244)
-4. **Self-reference measures repeated types, so it cannot calibrate coordinate limits.** With viewer, manager and mentor all returning User, `{ viewer { manager { mentor { id } } } }` reported self-referential depth 2. Every coordinate occurs just once. Retain type recurrence, add coordinate recurrence, and keep enough local detail to test coordinate overrides. The list metric counts list-returning fields; additional wrapper counts distinguish nested lists on one field. The field-depth metric deliberately excludes __typename, so the published definition matters when comparing implementations. [Typed traversal](src/analyze.ts#L270)
-5. **Several first-round limits have no matching metric.** The analyzer already measures UTF-8 size, tokens/comments, both depth conventions, written selection width, root keys, aliases, variables, fragments, directives, conditional signatures, introspection field counts, list-field depth and deprecated-field usage. The raw CSV supplies ignored and non-ignored token counts, but the summary does not expose the distribution of per-document ignored-token shares. Missing measures include arguments per field, directives per location, input literal sizes and depth, spread-chain depth/expansion ratio, introspection-specific depth, abstract-type breadth, pagination windows and cost estimates. `literalArguments` counts field arguments whose outer value is not a variable, including an input object containing variables. It cannot quantify fully constant inputs. Standalone fragment distributions and cross-operation reuse are absent. Batch effectiveness, fragment isolation and runtime page sizes require the additional inputs described above. [Operation metrics](src/analyze.ts) · [Reported metric catalog](src/aggregate.ts)
-6. **The row exports are better for threshold analysis than the summary.** The HTML charts and JSON nearest-rank percentiles, sample sizes and cumulative histograms support local exploration. With unambiguous row IDs, the CSV files let a contributor count operations above any cutoff, group them by operation kind, and test several rules together. The shipped summaries contain only one-metric distributions. They discard which failures occurred on the same operation, so the WG cannot recover the overlap table above from those summaries. JSON has adaptive bucket widths, so a cutoff inside one bucket is indeterminate. Bucket boundaries can differ across schemas, and per-schema percentiles cannot be averaged to recover a pooled percentile. CSV also includes paths, names and potentially identifying validation messages. Add a versioned pseudonymous row export with explicit join keys, cohort tags and the same-path list profile. This lets the WG derive overlap and threshold counts directly. Use shared cutoffs when contributors supply only aggregate counts. Keep identifying diagnostic rows local. [Histograms](src/aggregate.ts#L177) · [CSV exports](src/cli.ts#L155) · [HTML report](src/report.ts)
-7. **Large collections need predictable memory and traversal costs.** Folder mode retains source documents, results and CSV rows in memory, then sorts values per metric. The expansion budget decrements on entry to a selection set, despite its documentation describing visited nodes. It does not cap work within a wide set. Benchmark throughput and peak memory on representative trusted manifests. Stream rows and combine schema-level counts where possible. [Expansion accounting](src/analyze.ts#L233) · [Folder processing](src/cli.ts)
-
-**Pre-parse byte coverage.** The collector computes UTF-8 length correctly, but publishes it through the lexical result. When lexing succeeds and parsing fails, the byte count survives. When lexing itself throws, the lexical result stays null and the document drops out of the byte distribution. Store source length directly on the document before calling the lexer so both failure paths retain it. [Analyzer](src/analyze.ts#L127) · [Byte summary](src/aggregate.ts#L34)
-
-**Additional gaps from the resource-use review.** The current exports omit the operation ID, schema return-type wrapper maximum, longest lexical item, document-wide fragment reachability sum and pre-merge same-response-name multiplicity. The analyzer records truncated fragment traversal but does not distinguish exact, lower-bound and unknown results per metric. [Lexical measurements](src/lexical.ts) · [Traversal](src/analyze.ts) · [Exports](src/cli.ts)
-
-**Collection order.** Establish local deduplication, schema and document IDs keyed by the contributor, eligibility and publishable measurement rows first. Correct breadth and add coordinate recurrence before using those distributions to recommend limits. Then fill the document-only gaps so participants can contribute even without schema access. With schema access, add pagination measurements and scores from a documented cost model. Runtime evidence belongs to a separate study.
-
-**Verification.** During the implementation review at the commit above, the existing test suite and typecheck passed on Node 24.11.0. Small schema-valid library examples checked breadth, type recurrence and __typename depth. A temporary two-root corpus exercised the CLI, including the invalid-document denominator, colliding file identifiers and all four output formats. These checks establish behavior on those cases. Choosing numerical defaults requires data from a representative range of schemas.
+# Statistics for GraphQL Golden Path defaults
+
+Which limits would existing operations exceed, on how many schemas, and how often would the same operation exceed several limits? Each metric below describes one document, one operation within a document, or one schema. Counts and count-based maxima are zero for an empty set unless stated otherwise. An unavailable measurement is null.
+
+## Document statistics
+
+Lengths are UTF-8 bytes of the original source spelling. `{Token}`, `{Ignored}`, `{Comment}` and `{LineTerminator}` refer to the GraphQL lexical grammar. For example, one comment followed by CRLF contributes two occurrences of `{Ignored}`. A space inside a string belongs to the string token. [GraphQL specification, Source Text](https://spec.graphql.org/September2025/#sec-Source-Text)
+
+- `documentByteLength` — Length of the entire source, measurable before parsing.
+- `lexicalTokenCount` — Number of `{Token}` occurrences.
+- `ignoredTokenCount` — Number of `{Ignored}` occurrences.
+- `ignoredByteLength` — Sum of the lengths of all `{Ignored}` occurrences.
+- `ignoredTokenFraction` — `ignoredTokenCount / (lexicalTokenCount + ignoredTokenCount)`; null for empty source.
+- `maxLexicalTokenLength`, `maxCommentLength` — Greatest length of one `{Token}` or one `{Comment}`, respectively. `maxCommentLength` is 0 when the document contains no comments.
+- `numberOfLines` — Count line terminators throughout the source (CRLF counts once), plus one if the last line is unterminated. Empty source has zero lines.
+- `astNodeCount`, `maxAstDepth` — Number of GraphQL AST nodes, including Document and Name nodes, and longest parent-to-child path in edges. Document is at depth zero. Location metadata is excluded.
+- `queryOperationCount`, `mutationOperationCount`, `subscriptionOperationCount` — Operation definitions of each kind, including shorthand queries.
+- `anonymousOperationCount` — Operation definitions without a name.
+- `namedFragmentCount`, `unusedFragmentCount` — Named fragment definitions, and the subset unreachable by spreads from any operation.
+- `validationErrorCount`, `validationErrorsTruncated` — Errors reported against the matching schema, excluding an error-limit sentinel, and whether validation stopped at that limit.
+
+## Operation statistics
+
+A **field occurrence** is one visit to a Field in the operation with named spreads expanded at every use. Include aliases, meta-fields, conditional selections and all type branches. A **sibling group** contains the fields immediately inside one selection set after looking through fragments, stopping at child fields. A response name is the alias if present, otherwise the field name.
+
+- `operationKind` — Query, mutation or subscription.
+- `fieldOccurrenceCount`, `writtenFieldCount` — Expanded field occurrences, and Fields as written in the operation and its distinct reachable fragment definitions, counting each definition once.
+- `maxFieldDepth`, `maxSelectionSetDepth` — Most fields or selection sets, respectively, on one expanded path. Root field and root set each start at 1. Entering a fragment adds a set but no field.
+- `rootFieldOccurrenceCount`, `maxSiblingFieldOccurrenceCount` — Size of the root sibling group and largest sibling group, respectively.
+- `aliasOccurrenceCount`, `maxAliasesPerField` — Aliased field occurrences, and most distinct explicit aliases of one field name in one sibling group.
+- `maxOccurrencesPerResponsePath` — Most field occurrences with the same sequence of response names from the root.
+- `reachableFragmentCount`, `fragmentSpreadCount`, `maxFragmentSpreadDepth` — Distinct named fragments reached, expanded named spread visits, and most named spreads on one path.
+- `fieldArgumentCount`, `directiveArgumentCount` — Supplied arguments summed over field occurrences and directive applications, respectively.
+- `maxArgumentsPerField`, `maxArgumentsPerDirective` — Largest supplied argument count on a single field or directive, respectively.
+- `variableArgumentCount`, `constantArgumentCount`, `mixedArgumentCount` — Supplied field and directive arguments whose value is a bare variable, contains no variables, or is a list/object containing variables, respectively.
+- `variableDefinitionCount`, `variableUseCount` — Variable definitions on the operation, and variable references in expanded argument values, including nested values.
+- `maxInputListLength`, `maxInputObjectWidth`, `maxInputValueDepth` — Over argument values and variable defaults: most immediate elements in one list, most immediate fields in one object, and most list/object containers on one value path.
+- `directiveApplicationCount`, `maxDirectivesPerNode` — Total directive applications and most on one AST node. Include directives on the operation and its variable definitions once, and on selections and reached fragment definitions at each visit.
+- `conditionalSelectionCount`, `conditionVariableCount` — Expanded selections bearing either or both of `@skip` and `@include`, and distinct variable names in their `if` arguments.
+- `maxIntrospectionFieldDepth`, `maxIntrospectionSiblingWidth` — Field depth and sibling width restricted to branches whose root field is `__type` or `__schema`, including that root field.
+- `typenameFieldCount` — Occurrences of the underlying field `__typename`, including aliased uses.
+
+## Operation statistics requiring a schema
+
+**List depth** counts list-returning fields. A field itself belongs to the bucket for the number of list-returning **ancestors** it has. Its children move one bucket deeper if it returns a list. For `{ teams { captain { name } players { id } } }`, with lists at `teams` and `players`, buckets 0, 1 and 2 contain 1, 3 and 1 fields respectively.
+
+- `maxListFieldDepth` — Most list-returning fields on one path, including the final field even if it has no selection set.
+- `fieldCountByListDepth` — At each exact list depth, total field occurrences across the operation in that bucket.
+- `maxSelectionSetDepthByListDepth` — At each exact list depth, greatest absolute depth of a selection set entered after crossing that many list fields. Null if none.
+- `maxCoordinateRepetitions`, `maxTypeRepetitions` — Greatest repeat count beyond the first on one path for a declared parent-type/field coordinate or a named return type, respectively. Ignore aliases. For types include the root operation type as the first path entry.
+- `mergedRootFieldCount`, `maxMergedSiblingWidth` — Distinct root response names and greatest sibling response-name count after recursively combining subselections of merged fields. Take the maximum over possible concrete types at each parent. Honor literal conditions and include selections with unknown variable conditions.
+- `maxPossibleTypeCount` — Most concrete object types allowed at one visited selection set by its declared type and enclosing type conditions at that position.
+- `literalPageSizeCount`, `variablePageSizeCount`, `defaultedPageSizeCount`, `missingPageSizeCount` — For each expanded field occurrence and each designated page-size argument on its schema definition, count supplied literals (including null), supplied variables, omissions with an SDL default, and omissions without one, respectively.
+- `maxLiteralPageSize`, `maxPaginatedFieldDepth` — Largest supplied integer literal among designated page-size arguments (null if none), and most fields declaring such an argument on one path.
+
+## Schema statistics
+
+Count definitions after applying extensions. Exclude introspection types and implicit meta-fields. Include specified scalars declared or referenced by the application schema. Count each field on its declaring type.
+
+- `objectTypeCount`, `interfaceTypeCount`, `unionTypeCount`, `enumTypeCount`, `scalarTypeCount`, `inputObjectTypeCount` — Named types of the corresponding kind.
+- `namedTypeCount` — Sum of the six type counts above.
+- `outputFieldCount`, `inputFieldCount`, `fieldArgumentDefinitionCount` — Fields on objects and interfaces, fields on input objects, and arguments defined on output fields, respectively.
+- `queryRootFieldCount`, `mutationRootFieldCount`, `subscriptionRootFieldCount` — Field definitions on each operation root. Zero for an absent root.
+- `customDirectiveCount` — Directive definitions other than the specified directives of the GraphQL edition used.
+- `maxOutputFieldsPerType`, `maxArgumentDefinitionsPerField` — Most output fields on one object or interface, and most argument definitions on one output field.
+- `maxUnionMemberCount`, `maxInterfacePossibleTypeCount` — Most members of one union, and most concrete object types implementing one interface (including indirect implementations).
+- `maxReturnTypeListDepth` — Most List wrappers on one output field’s declared return type, ignoring Non-Null. `[[Int!]!]!` contributes 2 here and one list-returning field to an operation path.
+
+For comparisons, count each distinct document once per schema and each operation once within its document. Keep metrics together under pseudonymous schema, document and operation IDs so joint distributions and rule overlaps remain measurable. Use schema-valid documents for runtime limits. Keep invalid, schemaless and unparsable groups distinct, and distinguish partial counts (lower bounds) from exact values.
