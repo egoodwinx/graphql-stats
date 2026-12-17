@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { introspectionFromSchema } from "graphql";
 import { loadDocuments, loadSchema, findNearestSchema } from "../src/load.ts";
 
 function withTmpDir(fn: (dir: string) => void) {
@@ -102,16 +101,11 @@ test("loadSchema builds a schema from SDL files", () => {
   });
 });
 
-test("loadSchema builds a schema from an introspection JSON result", () => {
+test("loadSchema requires SDL when given a JSON schema path", () => {
   withTmpDir((dir) => {
-    const sdlPath = join(dir, "schema.graphqls");
-    writeFileSync(sdlPath, "type Query { a: String }");
-    const schema = loadSchema([sdlPath]);
-    const introspection = introspectionFromSchema(schema);
-    const jsonPath = join(dir, "schema.json");
-    writeFileSync(jsonPath, JSON.stringify({ data: introspection }));
-    const rebuilt = loadSchema([jsonPath]);
-    assert.ok(rebuilt.getType("Query"));
+    const path = join(dir, "schema.json");
+    writeFileSync(path, JSON.stringify({ data: { __schema: {} } }));
+    assert.throws(() => loadSchema([path]), /Supply schema SDL in \.graphqls files/);
   });
 });
 
@@ -131,5 +125,18 @@ test("findNearestSchema returns undefined when nothing is found within the root"
     writeFileSync(join(dir, "q.graphql"), "query { a }");
     const found = findNearestSchema(join(dir, "q.graphql"), dir);
     assert.equal(found, undefined);
+  });
+});
+
+test("schema directories accept only .graphqls SDL and are excluded from document discovery", () => {
+  withTmpDir(dir => {
+    const sdl = join(dir, "schema");
+    mkdirSync(sdl);
+    writeFileSync(join(sdl, "schema.graphqls"), "type Query { x: Int }");
+    writeFileSync(join(sdl, "old.graphql"), "type Legacy { y: ID }");
+    writeFileSync(join(dir, "query.graphql"), "{ x }");
+    assert.equal(loadSchema([sdl]).getType("Legacy"), undefined);
+    assert.throws(() => loadSchema([join(sdl, "old.graphql")]), /\.graphqls/);
+    assert.deepEqual(loadDocuments([dir, join(sdl, "old.graphql")], [sdl]).docs.map(d => d.id), ["query.graphql"]);
   });
 });

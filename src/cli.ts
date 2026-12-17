@@ -1,24 +1,25 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
-import type { GraphQLSchema } from "graphql";
+import { Submission } from "./submission.ts";
 import { analyzeDocument, type DocumentStats, type OperationStats } from "./analyze.ts";
-import { summarize } from "./aggregate.ts";
+import { metricVersion, summarize } from "./aggregate.ts";
 import type { LexicalStats } from "./lexical.ts";
-import { findNearestSchema, loadDocuments, loadSchema } from "./load.ts";
+import { findNearestSchema, loadDocuments, loadSchemaSnapshot } from "./load.ts";
 import { renderReport } from "./report.ts";
 
 const HELP = `graphql-query-stats — static metrics for GraphQL documents
 
 Usage:
-  graphql-query-stats <file-or-folder>... [--schema <path>]... [--out <dir>]
+  graphql-query-stats <file-or-folder>... --id-key <secret> [--schema <path>]... [--out <dir>]
   graphql-query-stats --query '<graphql string>' [--schema <path>]
   cat query.graphql | graphql-query-stats --stdin [--schema <path>]
 
 Inputs:   *.graphql / *.gql files (one document each) and *.json persisted-query
           manifests (Apollo {operations:[{id,body}]} or a flat {hash: query} map).
-Schema:   SDL file(s), a folder of *.graphqls, or an introspection result (.json).
+Schema:   One or more *.graphqls SDL files or folders containing them.
 
 Options:
   --schema <path>   Schema for list/self-referential depth, deprecations, validation. Repeatable.
@@ -26,18 +27,51 @@ Options:
                     folder or a parent folder. For corpora where every test folder has its own schema.
                     Falls back to --schema when nothing is found.
   --out <dir>       Output folder for folder runs (default: ./query-stats-out)
+  --id-key <secret>   Required for corpus runs. Reuse the same key for stable IDs.
+  --omit-sensitive     Skip schema-shape metrics and literal page-size values.
+  --source-kind <kind>  client, subgraph, mixed, unknown, or not-applicable.
+  --sample-window <s>   Observation window for this submission.
+  --selection <text>    Public description of the document selection criterion.
   --buckets <n>     Target histogram buckets per metric (default: 20)
   --query <string>  Analyze one document given inline; prints JSON
   --stdin           Analyze one document from stdin; prints JSON
   -h, --help        Show this help
 `;
 
-function main() {
+const sourceKinds = ["client", "subgraph", "mixed", "unknown", "not-applicable"];
+
+async function samplingContext(values: { "source-kind"?: string; "sample-window"?: string; selection?: string }) {
+  const terminal = process.stdin.isTTY && process.stderr.isTTY
+    ? createInterface({ input: process.stdin, output: process.stderr }) : undefined;
+  async function answer(flag: keyof typeof values, question: string, choices?: string[]) {
+    let value = values[flag]?.trim();
+    while (!value || (choices && !choices.includes(value))) {
+      if (!terminal) throw new Error(`Supply --${flag}. ${question}`);
+      value = (await terminal.question(`${question} `)).trim();
+    }
+    return value;
+  }
+  try {
+    const sourceKind = await answer("source-kind", `Document origin (${sourceKinds.join("/")})?`, sourceKinds);
+    const sampleWindow = await answer("sample-window", "Observation dates (or unknown/not-applicable)?");
+    const selectionCriterion = await answer("selection", "How were documents selected (or unknown/not-applicable)?");
+    return { sourceKind, sampleWindow, selectionCriterion };
+  } finally {
+    terminal?.close();
+  }
+}
+
+async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
       schema: { type: "string", multiple: true },
       out: { type: "string", default: "query-stats-out" },
+      "id-key": { type: "string" },
+      "omit-sensitive": { type: "boolean", default: false },
+      "source-kind": { type: "string" },
+      "sample-window": { type: "string" },
+      selection: { type: "string" },
       buckets: { type: "string", default: "20" },
       query: { type: "string" },
       stdin: { type: "boolean", default: false },
@@ -51,10 +85,10 @@ function main() {
   }
 
   const schemaPaths = values.schema ?? [];
-  let schema: GraphQLSchema | undefined;
+  let schema: ReturnType<typeof loadSchemaSnapshot> | undefined;
   if (schemaPaths.length) {
     try {
-      schema = loadSchema(schemaPaths);
+      schema = loadSchemaSnapshot(schemaPaths);
     } catch (e) {
       fail(`Could not load schema: ${(e as Error).message}`);
     }
@@ -63,52 +97,64 @@ function main() {
   // Single document → JSON on stdout
   if (values.query !== undefined || values.stdin) {
     const body = values.query ?? readFileSync(0, "utf8");
-    process.stdout.write(JSON.stringify(analyzeDocument(body, { schema }), null, 2) + "\n");
+    process.stdout.write(JSON.stringify({ metricVersion, ...analyzeDocument(body, { schema: schema?.schema, omitSensitive: values["omit-sensitive"] }) }, null, 2) + "\n");
     return;
   }
 
+  const key = values["id-key"];
+  if (!key || !key.trim()) fail("Supply --id-key <secret> for a corpus run.");
+  const context = await samplingContext(values);
   const { docs, warnings } = loadDocuments(positionals, schemaPaths);
   warnings.forEach((w) => console.error(`warning: ${w}`));
   if (!docs.length) fail("No .graphql, .gql or manifest .json files found.");
 
   // Per-document schema lookup (cached per schema file).
-  const schemaCache = new Map<string, GraphQLSchema | undefined>();
+  const schemaCache = new Map<string, typeof schema>();
   let schemaLoadFailures = 0;
-  const schemaFor = (file: string, root: string): GraphQLSchema | undefined => {
+  const schemaFor = (file: string, root: string): typeof schema => {
     if (!values["nearest-schema"]) return schema;
     const path = findNearestSchema(file, root);
     if (!path) return schema;
     if (!schemaCache.has(path)) {
       try {
-        schemaCache.set(path, loadSchema([path]));
+        schemaCache.set(path, loadSchemaSnapshot([path]));
       } catch (e) {
         schemaLoadFailures++;
         console.error(`warning: could not load ${path}: ${(e as Error).message}`);
-        schemaCache.set(path, schema);
+        schemaCache.set(path, undefined);
       }
     }
     return schemaCache.get(path);
   };
 
   let withSchema = 0;
-  const results = docs.map((d) => {
+  const submission = new Submission(key, values["omit-sensitive"]);
+  const results = docs.flatMap((d) => {
     const s = schemaFor(d.file, d.root);
+    const stats = submission.add(d.body, s);
+    if (!stats) return [];
     if (s) withSchema++;
-    return { id: d.id, stats: analyzeDocument(d.body, { schema: s }) };
+    return [{ id: d.id, stats }];
   });
   if (values["nearest-schema"]) {
-    console.log(`schemas: ${schemaCache.size} found, ${schemaLoadFailures} failed to load; ${withSchema}/${docs.length} documents analyzed with a schema\n`);
+    console.log(`schemas: ${schemaCache.size} found, ${schemaLoadFailures} failed to load; ${withSchema}/${results.length} documents analyzed with a schema\n`);
   }
   const bucketsArg = Number(values.buckets);
   const targetBuckets = Number.isInteger(bucketsArg) && bucketsArg > 0 ? bucketsArg : 20;
   const summary = summarize(results, { schemaUsed: withSchema > 0, targetBuckets });
 
   const out = values.out!;
-  mkdirSync(out, { recursive: true });
-  writeFileSync(join(out, "documents.csv"), documentsCsv(results));
-  writeFileSync(join(out, "operations.csv"), operationsCsv(results));
-  writeFileSync(join(out, "summary.json"), JSON.stringify(summary, null, 2));
-  writeFileSync(join(out, "report.html"), renderReport(summary));
+  const publicDir = join(out, "public");
+  const privateDir = join(out, "private");
+  mkdirSync(publicDir, { recursive: true });
+  mkdirSync(privateDir, { recursive: true });
+  writeFileSync(join(publicDir, "public.json"), JSON.stringify({
+    metricVersion, ...context, sensitiveMetricsOmitted: values["omit-sensitive"], schemas: submission.schemas, documents: submission.documents, operations: submission.operations,
+  }));
+  writeFileSync(join(privateDir, "documents.csv"), documentsCsv(results));
+  writeFileSync(join(privateDir, "operations.csv"), operationsCsv(results));
+  writeFileSync(join(privateDir, "summary.json"), JSON.stringify(summary, null, 2));
+  writeFileSync(join(privateDir, "report.html"), renderReport(summary));
 
   printTable(summary);
   const bad = results.filter((r) => r.stats.parseError);
@@ -116,7 +162,7 @@ function main() {
     console.log(`\n${bad.length} document(s) failed to parse:`);
     bad.slice(0, 10).forEach((r) => console.log(`  ${r.id}: ${r.stats.parseError}`));
   }
-  console.log(`\nWrote ${join(out, "report.html")}, summary.json, documents.csv, operations.csv`);
+  console.log(`\nReview ${join(publicDir, "public.json")} before sharing. Local reports: ${privateDir}`);
 }
 
 // ---------- output helpers ----------
@@ -145,7 +191,7 @@ function documentsCsv(results: { id: string; stats: DocumentStats }[]): string {
   return csv([
     head,
     ...results.map(({ id, stats: d }) => [
-      id, ...LEX_COLS.map((k) => d.lexical?.[k]), d.operations, d.queries, d.mutations, d.subscriptions,
+      id, ...LEX_COLS.map((k) => k === "bytes" ? d.documentByteLength : d.lexical?.[k]), d.operations, d.queries, d.mutations, d.subscriptions,
       d.anonymousOperations, d.fragmentDefinitions, d.unusedFragments, d.directiveUsagesWritten, d.validationErrors,
       d.parseError ?? d.validationMessages[0] ?? "",
     ]),
@@ -157,7 +203,7 @@ function operationsCsv(results: { id: string; stats: DocumentStats }[]): string 
   return csv([
     head,
     ...results.flatMap(({ id, stats: d }) =>
-      d.ops.map((o) => [id, o.name, o.type, ...OP_COLS.map((k) => o[k]), d.lexical?.bytes, d.lexical?.tokens]),
+      d.ops.map((o) => [id, o.name, o.type, ...OP_COLS.map((k) => o[k]), d.documentByteLength, d.lexical?.tokens]),
     ),
   ]);
 }
@@ -179,4 +225,4 @@ function fail(msg: string): never {
   process.exit(1);
 }
 
-main();
+main().catch(error => fail(error.message));

@@ -86,7 +86,7 @@ th { color: var(--text-secondary); font-weight: 500; }
 <body>
 <main>
 <h1>GraphQL query stats</h1>
-<p class="sub">Generated ${esc(s.generatedAt)} · ${s.schemaUsed ? "schema-aware" : "no schema supplied, so schema-only metrics are omitted"}${s.operationsWithTruncatedExpansion ? ` · ${fmt(s.operationsWithTruncatedExpansion)} operation(s) hit the fragment expansion limit` : ""}</p>
+<p class="sub">Generated ${esc(s.generatedAt)} · Histograms use schema-valid documents · ${s.schemaUsed ? "schema-aware" : "no schema supplied, so schema-only metrics are omitted"}${s.operationsWithTruncatedExpansion ? ` · ${fmt(s.operationsWithTruncatedExpansion)} operation(s) hit the fragment expansion limit` : ""}</p>
 <div class="tiles">${tiles.map(([l, v]) => `<div class="tile"><div class="l">${esc(l)}</div><div class="v">${esc(v)}</div></div>`).join("")}</div>
 ${groups
   .filter(([, ms]) => ms.length)

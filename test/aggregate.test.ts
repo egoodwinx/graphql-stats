@@ -1,51 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { histogram, summarize } from "../src/aggregate.ts";
-import type { DocumentStats } from "../src/analyze.ts";
+import { analyzeDocument, type DocumentStats } from "../src/analyze.ts";
+import { buildSchema } from "graphql";
 
 function doc(ops: Partial<import("../src/analyze.ts").OperationStats>[]): DocumentStats {
+  const base = analyzeDocument("{ id }", {schema: buildSchema("type Query { id: ID }")});
   return {
-    lexical: { bytes: 10, lines: 1, tokens: 5, ignoredTokens: 1, ignoredBytes: 1, comments: 0, commentBytes: 0, commas: 0 },
-    parseError: null,
+    ...base,
     operations: ops.length,
-    queries: ops.length,
-    mutations: 0,
-    subscriptions: 0,
-    anonymousOperations: 0,
-    fragmentDefinitions: 0,
-    unusedFragments: 0,
-    directiveUsagesWritten: 0,
-    validationErrors: null,
-    validationMessages: [],
-    ops: ops.map((o) => ({
-      name: null,
-      type: "query",
-      rootFields: 1,
-      maxFieldDepth: 1,
-      maxSelectionSetDepth: 1,
-      maxListFieldDepth: null,
-      maxSelfReferentialDepth: null,
-      maxFieldsPerSelectionSet: 1,
-      maxSelectionsPerSelectionSet: 1,
-      maxAliasesPerField: 0,
-      totalFields: 1,
-      totalAliases: 0,
-      totalFragmentSpreads: 0,
-      totalInlineFragments: 0,
-      totalVariables: 0,
-      totalFragments: 0,
-      totalDirectiveUsages: 0,
-      totalSkipIncludeUsages: 0,
-      uniqueSkipIncludeUsages: 0,
-      literalArguments: 0,
-      typeIntrospectionFields: 0,
-      schemaIntrospectionFields: 0,
-      typenameFields: 0,
-      deprecatedFieldUsages: null,
-      unknownFields: null,
-      expansionTruncated: false,
-      ...o,
-    })),
+    ops: ops.map(o => ({ ...base.ops[0], ...o })),
   };
 }
 
@@ -67,7 +31,7 @@ test("histogram handles a single repeated value without dividing by zero", () =>
 
 test("summarize computes nearest-rank percentiles", () => {
   const results = Array.from({ length: 10 }, (_, i) => ({ id: `${i}`, stats: doc([{ totalFields: i + 1 }]) }));
-  const summary = summarize(results, { schemaUsed: false });
+  const summary = summarize(results, { schemaUsed: true });
   const m = summary.metrics.find((m) => m.key === "totalFields")!;
   assert.equal(m.min, 1);
   assert.equal(m.max, 10);
@@ -85,8 +49,23 @@ test("mutation-only root-field metric only counts mutation operations", () => {
     { id: "a", stats: doc([{ type: "query", rootFields: 3 }]) },
     { id: "b", stats: doc([{ type: "mutation", rootFields: 7 }]) },
   ];
-  const summary = summarize(results, { schemaUsed: false });
+  const summary = summarize(results, { schemaUsed: true });
   const m = summary.metrics.find((m) => m.key === "mutationRootFields")!;
   assert.equal(m.n, 1);
   assert.equal(m.max, 7);
+});
+
+test("summary uses a metric's own completeness and validation status", () => {
+  const schema = buildSchema("type Query { child: Query id: ID }");
+  const sources = [
+    analyzeDocument("{ child { id } }", {schema}),
+    analyzeDocument("{ child { id } }", {schema, expansionBudget: 1}),
+    analyzeDocument("{ id }"),
+    analyzeDocument("{ missing }", {schema}),
+  ];
+  const summary = summarize(sources.map((stats, i) => ({id: String(i), stats})), {schemaUsed: true});
+  assert.equal(summary.metrics.find(m => m.key === "maxFieldDepth")?.n, 1);
+  assert.equal(summary.metrics.find(m => m.key === "totalVariables")?.n, 2);
+  assert.equal(summary.metrics.find(m => m.key === "rootFields")?.n, 1);
+  assert.equal(summary.metrics.find(m => m.key === "bytes")?.n, 2);
 });
