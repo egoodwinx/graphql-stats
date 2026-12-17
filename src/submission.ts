@@ -108,6 +108,7 @@ function operationRow(o: ReturnType<typeof analyzeDocument>["ops"][number], docu
     conditionalDirectiveCount: o.conditionalDirectiveCount, conditionVariableCount: o.conditionVariableCount,
     maxConditionalDirectiveDepth: o.maxConditionalDirectiveDepth, inlineFragmentCount: o.totalInlineFragments,
     typenameFieldCount: o.typenameFields, maxListFieldDepth: o.maxListFieldDepth,
+    maxAbstractSelectionDepth: o.maxAbstractSelectionDepth,
     fieldCountByListDepth: o.fieldCountByListDepth, maxSelectionSetDepthByListDepth: o.maxSelectionSetDepthByListDepth,
     maxTypeRepetitions: o.maxSelfReferentialDepth, deprecatedFieldOccurrenceCount: o.deprecatedFieldUsages,
     mergedMeasurementComplete: o.mergedMeasurementComplete,

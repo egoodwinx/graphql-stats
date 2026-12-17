@@ -1,7 +1,7 @@
 import type { DocumentStats, OperationStats } from "./analyze.ts";
 import type { LexicalStats } from "./lexical.ts";
 
-export const metricVersion = 2;
+export const metricVersion = 3;
 
 export interface MetricDef {
   key: string;
@@ -47,6 +47,7 @@ export const METRICS: MetricDef[] = [
   op("maxFieldDepth", "Max field depth", "Non-leaf fields on the deepest path; leaf-only operations have depth zero."),
   op("maxSelectionSetDepth", "Max selection set depth", "Selection set nesting, where inline fragments and fragment spreads also add a level."),
   op("maxListFieldDepth", "Max list field depth", "Most list-returning fields on one path — the multiplier chain behind response size.", { needsSchema: true }),
+  op("maxAbstractSelectionDepth", "Max abstract selection depth", "Most interface- or union-returning fields on one expanded path.", { needsSchema: true }),
   op("maxSelfReferentialDepth", "Max self-referential depth", "Most times a type recurs on one path (user→friends→friends = 2).", { needsSchema: true }),
 
   // breadth

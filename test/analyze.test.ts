@@ -213,3 +213,22 @@ test("expanded shapes preserve literal, fragment, path and typed measurements", 
   assert.equal(op.shape.constantArgumentCount, 2);
   assert.equal(op.shape.defaultedVariableDefinitionCount, 1);
 });
+
+test("abstract selection depth counts interface and union returns on a single expanded path", () => {
+  const schema = buildSchema(`
+    interface Node { id: ID! }
+    type Item implements Node { id: ID!, group: Group }
+    type Group { results: [Result!]! }
+    union Result = Item
+    type Query { node: Node, item: Item }
+  `);
+  const source = `
+    query Nested { node { ...Details } sibling: node { id } }
+    fragment Details on Node { ... on Item { group { results { __typename } } } }
+    query Concrete { item { ... on Node { id } } }
+  `;
+  const stats = analyzeDocument(source, { schema });
+  assert.equal(stats.validationErrors, 0);
+  assert.deepEqual(stats.ops.map(op => op.maxAbstractSelectionDepth), [2, 0]);
+  assert.equal(analyzeDocument(source).ops[0].maxAbstractSelectionDepth, null);
+});

@@ -8,6 +8,7 @@ import {
   getNullableType,
   isListType,
   isCompositeType,
+  isAbstractType,
   isObjectType,
   isInterfaceType,
   SchemaMetaFieldDef,
@@ -53,6 +54,7 @@ export interface OperationStats {
   maxSelectionSetDepth: number;
   /** Most list-returning fields on one root-to-leaf path. */
   maxListFieldDepth: number | null;
+  maxAbstractSelectionDepth: number | null;
   /** Most times one type re-appears on a single path, e.g. user{friends{friends}} = 2. 0 = no recursion. */
   maxSelfReferentialDepth: number | null;
 
@@ -220,6 +222,7 @@ function analyzeOperation(
     maxFieldDepth: 0,
     maxSelectionSetDepth: 0,
     maxListFieldDepth: schema ? 0 : null,
+    maxAbstractSelectionDepth: schema ? 0 : null,
     maxSelfReferentialDepth: schema ? 0 : null,
     maxFieldsPerSelectionSet: 0,
     maxSelectionsPerSelectionSet: 0,
@@ -297,6 +300,7 @@ function analyzeOperation(
     fieldDepth: number;
     setDepth: number;
     listDepth: number;
+    abstractDepth: number;
     fragStack: ReadonlySet<string>;
   }
 
@@ -405,6 +409,7 @@ function analyzeOperation(
     let paginated = ctx.paginated;
     let coordinate: string | undefined;
     let listDepth = ctx.listDepth;
+    let abstractDepth = ctx.abstractDepth;
     let childType: GraphQLCompositeType | undefined;
     let countedType: string | undefined;
 
@@ -435,6 +440,10 @@ function analyzeOperation(
         if (def.deprecationReason != null) s.deprecatedFieldUsages!++;
         if (isListType(getNullableType(def.type))) listDepth++;
         const named = getNamedType(def.type);
+        if (isAbstractType(named)) {
+          abstractDepth++;
+          s.maxAbstractSelectionDepth = Math.max(s.maxAbstractSelectionDepth!, abstractDepth);
+        }
         if (isCompositeType(named)) {
           childType = named;
           const n = (typeCountsOnPath.get(named.name) ?? 0) + 1;
@@ -448,7 +457,7 @@ function analyzeOperation(
 
     if (field.selectionSet) {
       const merged: FieldNode[] = [];
-      walkSet(field.selectionSet, childType, { ...ctx, path, intro, ofType, wrappers, paginated, fieldDepth, listDepth, possible: possibleTypes(childType) }, merged);
+      walkSet(field.selectionSet, childType, { ...ctx, path, intro, ofType, wrappers, paginated, fieldDepth, listDepth, abstractDepth, possible: possibleTypes(childType) }, merged);
       measureMergedSet(merged, intro);
     }
     if (coordinate) coordinateCounts.set(coordinate, coordinateCounts.get(coordinate)! - 1);
@@ -491,7 +500,7 @@ function analyzeOperation(
   if (rootType) typeCountsOnPath.set(rootType.name, 1);
 
   const rootMerged: FieldNode[] = [];
-  walkSet(op.selectionSet, rootType, { path: "", intro: false, ofType: 0, wrappers: 0, paginated: 0, possible: possibleTypes(rootType), conditionalDepth: 0, fieldDepth: 0, setDepth: 0, listDepth: 0, fragStack: new Set() }, rootMerged);
+  walkSet(op.selectionSet, rootType, { path: "", intro: false, ofType: 0, wrappers: 0, paginated: 0, possible: possibleTypes(rootType), conditionalDepth: 0, fieldDepth: 0, setDepth: 0, listDepth: 0, abstractDepth: 0, fragStack: new Set() }, rootMerged);
   shape.rootFieldOccurrenceCount = rootMerged.length;
   shape.writtenFieldCount = writtenFields.size;
   shape.unusedVariableDefinitionCount = op.variableDefinitions?.filter(v => !usedVariables.has(v.variable.name.value)).length ?? 0;
